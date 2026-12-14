@@ -7,7 +7,7 @@ if (!in_array('--apply',$argv,true)) exit("用法：php scripts/bepusdt-setup.ph
 if (empty($conf['collection_parent'])) throw new RuntimeException('请先执行 collection-setup.php --apply，复用收款账号基础设施');
 $DB->db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
 \lib\GatewaySecrets::encrypt(['check'=>1],0);
-foreach (explode(';',file_get_contents(ROOT.'install/bepusdt.sql')) as $sql) if (trim($sql)!=='') $DB->exec($sql);
+\lib\BepusdtPlatform::ensureSchema($DB);
 \lib\DbTransaction::run($DB,function()use($DB) {
     $parent=$DB->getColumn("SELECT v FROM pre_config WHERE k='bepusdt_parent' FOR UPDATE");
     $map=$DB->getColumn("SELECT v FROM pre_config WHERE k='bepusdt_parents' FOR UPDATE");
@@ -29,4 +29,4 @@ foreach (explode(';',file_get_contents(ROOT.'install/bepusdt.sql')) as $sql) if 
     $DB->exec('INSERT INTO pre_config (k,v) VALUES (:key,:value) ON DUPLICATE KEY UPDATE v=VALUES(v)',[':key'=>'bepusdt_parents',':value'=>json_encode($parents)]);
 });
 $CACHE->clear();
-echo "BEpusdt 迁移完成。模板保持关闭；请配置包月套餐，并由商户完成接口校验与测试付款后启用。\n";
+echo "BEpusdt 迁移完成。已准备平台托管配置和商户地址归属。请在后台配置网关，由商户完成测试到账。\n";

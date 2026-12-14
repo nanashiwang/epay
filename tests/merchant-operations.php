@@ -4,7 +4,8 @@ use lib\MerchantOperations as Ops;
 use lib\MerchantSubscription as Sub;
 $conf['merchant_channels']=1;
 foreach (['install','collection','bepusdt','merchant-channel','merchant-operations'] as $file) foreach(explode(';',file_get_contents(ROOT.'install/'.$file.'.sql')) as $sql) if(trim($sql)!=='') $DB->exec($sql);
-foreach (['subscription_resolution','subscription_reminder','subscription_purchase','subscription_event','merchant_channel_template','merchant_channel_audit','merchant_channel_order','merchant_channel_account','merchant_channel_route','bepusdt_order','bepusdt_account','bepusdt_route','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+foreach (['subscription_resolution','subscription_reminder','subscription_purchase','subscription_event','merchant_channel_template','merchant_channel_audit','merchant_channel_order','merchant_channel_account','merchant_channel_route','bepusdt_order','bepusdt_platform','bepusdt_platform_audit','bepusdt_address','bepusdt_account','bepusdt_route','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+\lib\BepusdtPlatform::ensureSchema($DB);
 $checks=0;
 function check($v,$label){global $checks;if(!$v) throw new RuntimeException('FAIL: '.$label);$checks++;}
 function reject(callable $fn,$label){try{$fn();}catch(Throwable $e){check(true,$label);return;}check(false,$label);}

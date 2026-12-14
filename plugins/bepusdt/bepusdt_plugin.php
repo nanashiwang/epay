@@ -85,7 +85,7 @@ class bepusdt_plugin
                 // Only administrator-owned orders created before migration may use the old contract.
                 if (!empty($channel['bepusdt_managed']) || (!empty($conf['bepusdt_parent']) && (empty($conf['bepusdt_cutover']) || $order['addtime']>=$conf['bepusdt_cutover']))) throw new \InvalidArgumentException('missing snapshot');
                 if (!\lib\BepusdtClient::verify($data,$channel['appkey']) || ($data['order_id']??null)!==TRADE_NO || ($data['status']??null)!==2 || empty($data['trade_id']) || !is_string($data['trade_id']) || \lib\BepusdtClient::decimal($data['amount']??null,2)!==\lib\BepusdtClient::decimal($order['realmoney'],2)) throw new \InvalidArgumentException('invalid legacy receipt');
-                if (!empty($channel['address']) && trim($channel['address'])!==($data['token']??null)) throw new \InvalidArgumentException('legacy address mismatch');
+                if (!empty($channel['address']) && (!is_string($data['token']??null) || !\lib\BepusdtNetwork::sameAddress($order['typename'],trim($channel['address']),$data['token']))) throw new \InvalidArgumentException('legacy address mismatch');
                 processNotify($order,$data['trade_id']);
             }
             exit('ok');

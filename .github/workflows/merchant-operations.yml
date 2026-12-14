@@ -2,9 +2,9 @@ name: Merchant Operations
 on:
   push:
     branches: [main]
-    paths: ['includes/**', 'plugins/**', 'user/**', 'admin/**', 'paypage/**', 'submit2.php', 'cron.php', 'install/**', 'scripts/**', 'docker/**', 'epay.sh', 'Dockerfile', '.dockerignore', 'docker-compose.yml', 'assets/js/subscriptions-admin.js', 'tests/**', '.github/workflows/merchant-operations.yml']
+    paths: ['includes/**', 'plugins/**', 'user/**', 'admin/**', 'paypage/**', 'submit2.php', 'cron.php', 'install/**', 'scripts/**', 'docker/**', 'epay.sh', 'Dockerfile', '.dockerignore', 'docker-compose.yml', 'assets/js/subscriptions-admin.js', 'assets/js/bepusdt-platform-admin.js', 'tests/**', '.github/workflows/merchant-operations.yml']
   pull_request:
-    paths: ['includes/**', 'plugins/**', 'user/**', 'admin/**', 'paypage/**', 'submit2.php', 'cron.php', 'install/**', 'scripts/**', 'docker/**', 'epay.sh', 'Dockerfile', '.dockerignore', 'docker-compose.yml', 'assets/js/subscriptions-admin.js', 'tests/**', '.github/workflows/merchant-operations.yml']
+    paths: ['includes/**', 'plugins/**', 'user/**', 'admin/**', 'paypage/**', 'submit2.php', 'cron.php', 'install/**', 'scripts/**', 'docker/**', 'epay.sh', 'Dockerfile', '.dockerignore', 'docker-compose.yml', 'assets/js/subscriptions-admin.js', 'assets/js/bepusdt-platform-admin.js', 'tests/**', '.github/workflows/merchant-operations.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,10 +40,11 @@ jobs:
           find includes/lib plugins/alipay plugins/wxpay plugins/wxpayn plugins/qqpay plugins/epay scripts tests -name '*.php' -print0 | xargs -0 -n1 php -l
           for file in user/channels.php user/channels_api.php user/groupbuy.php user/head.php user/download.php admin/gedit.php admin/ajax_pay.php paypage/index.php paypage/ajax.php submit2.php cron.php includes/functions.php; do php -l "$file"; done
           node --check user/assets/js/channels.js
+          node --check assets/js/bepusdt-platform-admin.js
           node --check user/assets/js/bepusdt.js
           node --check user/assets/js/collection.js
           node --check assets/js/subscriptions-admin.js
-          for file in user/payment_review.php user/payment_review_view.php admin/payment_review.php admin/subscription_overview.php admin/subscriptions.php admin/subscriptions_api.php user/onboarding.php user/index.php user/merchant_workspace.php user/ajax2.php; do php -l "$file"; done
+          for file in admin/head.php admin/bepusdt_platform.php admin/bepusdt_platform_api.php user/payment_review.php user/payment_review_view.php admin/payment_review.php admin/subscription_overview.php admin/subscriptions.php admin/subscriptions_api.php user/onboarding.php user/index.php user/merchant_workspace.php user/ajax2.php; do php -l "$file"; done
           bash -n epay.sh
           for file in scripts/preserve-collection-key.sh docker/entrypoint.sh docker/collection-runner.sh tests/docker-operations.sh; do sh -n "$file"; done
       - name: Subscription operations on MySQL

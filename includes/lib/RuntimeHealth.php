@@ -25,6 +25,7 @@ final class RuntimeHealth
                 catch(\Throwable $e) {$schema=false;}
             }
         }
+        if ($schema) $schema=BepusdtPlatform::migrated($db);
         $add('收款扩展迁移',$schema,$schema?'所需表及字段完整':'请备份后执行 collection、bepusdt、merchant-channel、merchant-operations、payment-review 对应 setup.php --apply');
         $keyOk=true;$samples=0;
         try {
@@ -37,6 +38,10 @@ final class RuntimeHealth
             ] as [$table,$field,$purpose,$sort]) {
                 $row=$db->getRow('SELECT uid,'.$field.' value FROM pre_'.$table.' ORDER BY '.$sort.' DESC LIMIT 1');
                 if($row){GatewaySecrets::decrypt($row['value'],$row['uid'],$purpose);$samples++;}
+            }
+            if (MerchantOperations::table($db,'bepusdt_platform')) {
+                $secret=$db->getColumn("SELECT secret FROM pre_bepusdt_platform WHERE id=1 AND secret<>''");
+                if (is_string($secret) && $secret!=='') { GatewaySecrets::decrypt($secret,0,'bepusdt-platform'); $samples++; }
             }
         } catch(\Throwable $e) {$keyOk=false;}
         $add('收款主密钥',$keyOk,$keyOk?'可读取站点外密钥；已核对 '.$samples.' 类最近密文样本':'密钥不可读、位于站点内或无法解密历史样本；请恢复原密钥，勿生成替代密钥');

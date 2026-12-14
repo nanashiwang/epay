@@ -31,6 +31,12 @@ $data=['trade_id'=>'provider-001','order_id'=>$be,'trade_type'=>'usdt.trc20','fi
 $client->reply=['status_code'=>200,'data'=>$data];check(str_contains($client->inspect($snap),'重发原始签名回调'),'paid query is informational');
 foreach(['order_id'=>'wrong','token'=>'wrong','money'=>'11','trade_type'=>'wrong','actual_amount'=>'2','status'=>99] as $k=>$v){$client->reply=['status_code'=>200,'data'=>array_replace($data,[$k=>$v])];reject(fn()=>$client->inspect($snap),'mismatch rejected '.$k);}
 reject(fn()=>$client->inspect(array_replace($snap,['provider_id'=>null])),'unknown create not blindly queried');
+$evmSnap=array_replace($snap,['network'=>'usdt.erc20','address'=>'0x'.str_repeat('ab',20)]);
+$evmData=array_replace($data,['trade_type'=>'usdt.erc20','token'=>'0x'.str_repeat('AB',20)]);
+$client->reply=['status_code'=>200,'data'=>$evmData];check(str_contains($client->inspect($evmSnap),'网关报告已付款'),'EVM inspect normalizes address case');
+$client->reply=['status_code'=>200,'data'=>array_replace($evmData,['token'=>'0x'.str_repeat('cd',20)])];reject(fn()=>$client->inspect($evmSnap),'EVM different destination is rejected');
+$tronSnap=array_replace($snap,['address'=>'T'.str_repeat('A',33)]);
+$client->reply=['status_code'=>200,'data'=>array_replace($data,['token'=>'T'.str_repeat('a',33)])];reject(fn()=>$client->inspect($tronSnap),'TRON address comparison keeps case exact');
 $input['action']='note';$input['reason']='<script>alert(1)</script> 核对记录';$svc->act($DB,1000,'merchant:1000',$input);
 $html=result(spawn(['page'=>'payment-review','method'=>'GET','get'=>['trade'=>$be]]));check(!str_contains($html,'<script>alert(1)</script>') && str_contains($html,'&lt;script&gt;'),'stored XSS escaped');
 echo 'Payment review: '.($checks-$start)." checks passed\n";
