@@ -9,4 +9,22 @@
 .collection-dialog .mc-mode input{width:auto;margin:0}
 .collection-dialog fieldset{border:0;padding:0;margin:12px 0}
 .collection-dialog legend{font-size:14px;font-weight:600;margin:0 0 8px}
-@media(prefers-color-scheme:dark){.collection-dialog select{background:#172033;color:#e2e8f0;border-color:#475569}}
+.collection-dialog .bep-mode-fieldset{margin:14px 0 8px}
+.collection-dialog .bep-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.collection-dialog .bep-mode-card{display:flex;align-items:flex-start;gap:10px;margin:0;padding:12px 13px;border:1px solid #cbd6e4;border-radius:10px;background:#f8fafd;cursor:pointer;transition:border-color .15s ease,background-color .15s ease}
+.collection-dialog .bep-mode-card:hover:not(.is-disabled){border-color:#1674cf}
+.collection-dialog .bep-mode-card.is-selected{border-color:#1474cf;background:#edf5fe;box-shadow:0 0 0 1px #1474cf inset}
+.collection-dialog .bep-mode-card.is-disabled{opacity:.62;cursor:not-allowed;background:#f2f5f9}
+.collection-dialog .bep-mode-card input[type=radio]{width:auto;margin:3px 0 0;padding:0;flex-shrink:0}
+.collection-dialog .bep-mode-content{min-width:0;flex:1}
+.collection-dialog .bep-mode-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.collection-dialog .bep-mode-name{font-weight:600;font-size:14px;line-height:1.4}
+.collection-dialog .bep-mode-tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;background:#1474cf;color:#fff;line-height:1.5}
+.collection-dialog .bep-mode-tag.is-off{background:#dfe5ee;color:#5b6b80}
+.collection-dialog .bep-mode-desc{display:block;margin-top:4px;font-size:12px;color:#64748b;line-height:1.5}
+.collection .bep-card-title-wrap{min-width:0}
+.collection .bep-mode-pill{display:inline-block;margin-top:6px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;background:#eaf3fd;color:#1368ba}
+.collection .bep-mode-pill.is-self{background:#f0f3f7;color:#55657a}
+.collection p.bep-card-alert{margin:12px 0 0;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.6;background:#fff3eb;border:1px solid #f6cfb6;color:#9a4514}
+@media(max-width:560px){.collection-dialog .bep-mode-grid{grid-template-columns:1fr}}
+@media(prefers-color-scheme:dark){.collection-dialog select{background:#172033;color:#e2e8f0;border-color:#475569}.collection-badge.online{background:#1c4732;color:#b5eed0}.collection-badge.error{background:#4e2b1d;color:#ffc9a8}.collection-dialog .bep-mode-card{background:#172335;border-color:#44556d}.collection-dialog .bep-mode-card.is-selected{background:#1d3350;border-color:#539bf5;box-shadow:0 0 0 1px #539bf5 inset}.collection-dialog .bep-mode-card.is-disabled{background:#18212f}.collection-dialog .bep-mode-tag.is-off{background:#324258;color:#b8c7db}.collection-dialog .bep-mode-desc{color:#9fb0c9}.collection .bep-mode-pill{background:#1e3a5c;color:#9acaff}.collection .bep-mode-pill.is-self{background:#2d3c52;color:#c7d4e6}.collection p.bep-card-alert{background:#41261a;border-color:#78442a;color:#ffd0b3}}

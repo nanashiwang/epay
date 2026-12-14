@@ -90,7 +90,7 @@ if($admin_cdnpublic==1){
         <?php if($conf['reg_open']==2){?><li><a href="./invitecode.php">邀请码管理</a></li><?php }?>
             </ul>
           </li>
-		  <li class="<?php echo checkIfActive('pay_channel,pay_roll,pay_type,pay_plugin,pay_weixin,applyments_channel,applyments_merchant,applyments_form')?>">
+		  <li class="<?php echo checkIfActive('pay_channel,pay_roll,pay_type,pay_plugin,pay_weixin,bepusdt_platform,applyments_channel,applyments_merchant,applyments_form')?>">
             <a href="#" class="dropdown-toggle" data-toggle="dropdown"><i class="fa fa-credit-card"></i> 支付接口<b class="caret"></b></a>
             <ul class="dropdown-menu">
               <li><a href="./pay_channel.php">支付通道</a></li>
@@ -98,6 +98,7 @@ if($admin_cdnpublic==1){
 			  <li><a href="./pay_plugin.php">支付插件</a></li>
         <li><a href="./pay_roll.php">支付通道轮询</a></li>
         <li><a href="./pay_weixin.php">公众号小程序</a></li>
+        <li><a href="./bepusdt_platform.php">BEpusdt 平台托管</a></li>
         <?php if(class_exists('\\lib\\Applyments\\CommUtil')){?><li><a href="./applyments_channel.php">进件渠道管理</a></li>
         <li><a href="./applyments_merchant.php">进件商户管理</a></li><?php }?>
             </ul>
