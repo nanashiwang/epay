@@ -12,6 +12,8 @@ Status: implemented
 
 ## Existing capabilities and impact
 
+平台统一 BEpusdt 网关与商户双模式扩展见[平台托管决策](2026-12-15-bepusdt-platform-hosting.md)。本篇的自建凭据、商户直收、零费和在途快照决定仍适用；托管模式也只向商户钱包付款。
+
 - 复用 [既有 BEpusdt 插件](../../../../plugins/bepusdt/bepusdt_plugin.php)、Channel/Plugin 调度和原支付协议，不嵌入 Go 网关。上游审计基线、只读 remote 和比较命令在 [UPSTREAMS](../../../../docs/UPSTREAMS.md)。
 - `pre_group` 的售价、周期、可见范围和 `pre_user.gid/endtime` 继续作为套餐目录与有效期来源；[我的套餐](../../../../user/groupbuy.php) 和 ajax2 的 BEpusdt 套餐分支使用新的事务服务。旧套餐及旧订单保留原有处理。
 - [商户收款账号笔记](../feature/2026-10-09-merchant-collection.md) 对应的支付宝基础能力已提交，复用子通道身份、站点外密钥位置、页面样式、通知记录和 worker。支付宝账号字段与 `(uid)` 默认路由仍独立，BEpusdt 以 `(uid,type)` 扩展，避免覆盖支付宝。

@@ -46,8 +46,8 @@ class Channel {
         if (!empty($config['merchant_managed'])) return array_merge($channel,$config);
 		if (!empty($config['bepusdt_managed'])) {
 			$account=$DB->find('bepusdt_account','*',['id'=>$id]);
-			if (!$account) return null;
-			return array_merge($channel,(new BepusdtAccount($DB))->config($account));
+			if (!$account || (int)$account['uid']!==(int)$value['subuid']) return null;
+			return array_merge($channel,(new BepusdtAccount($DB))->config($account,null,false));
 		}
 		if(!empty($value['info']) && !empty($config)){
 			$arr = json_decode($value['info'], true);

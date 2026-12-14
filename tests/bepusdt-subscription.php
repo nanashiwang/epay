@@ -4,7 +4,8 @@ use lib\BepusdtClient as Client;
 use lib\MerchantSubscription as Subscription;
 use lib\GatewayHttp as Http;
 foreach (['install','collection','bepusdt'] as $file) foreach(explode(';',file_get_contents(ROOT.'install/'.$file.'.sql')) as $sql) if(trim($sql)!=='') $DB->exec($sql);
-foreach (['bepusdt_account','bepusdt_route','bepusdt_order','bepusdt_audit','subscription_purchase','subscription_event','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+foreach (['bepusdt_platform','bepusdt_platform_audit','bepusdt_address','bepusdt_account','bepusdt_route','bepusdt_order','bepusdt_audit','subscription_purchase','subscription_event','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+\lib\BepusdtPlatform::ensureSchema($DB);
 $key=tempnam(sys_get_temp_dir(),'bepusdt-test-key-');file_put_contents($key,random_bytes(32));putenv('EPAY_COLLECTION_KEY_FILE='.$key);register_shutdown_function(fn()=>unlink($key));
 $checks=0;
 function check($value,$label){global $checks;if(!$value)throw new RuntimeException('FAIL: '.$label);$checks++;}
@@ -41,7 +42,19 @@ class FakeClient extends Client {
 }
 class FakeGateway extends lib\BepusdtGateway {protected function client(array $c){return new FakeClient($c['appurl'],$c['appkey']);}}
 $gateway=new FakeGateway($DB);
-function makeOrder($id,$tid=0,$amount='1.00') {global $DB,$parent,$type;static $seq=0;$trade='2026100999'.str_pad((string)++$seq,9,'0',STR_PAD_LEFT);$DB->insert('order',['trade_no'=>$trade,'out_trade_no'=>'business-'.$trade,'uid'=>1000,'type'=>$type,'tid'=>$tid,'channel'=>$parent,'subchannel'=>$id,'name'=>'合成支付','money'=>$amount,'realmoney'=>$amount,'getmoney'=>$amount,'param'=>$tid===3?'{"bepusdt_test":1}':'','addtime'=>'NOW()','status'=>0,'notify_url'=>'https://example.invalid/notify','return_url'=>'https://example.invalid/return']);return $DB->find('order','*',['trade_no'=>$trade]);}
+function makeOrder($id,$tid=0,$amount='1.00') {
+    global $DB,$parent,$type,$svc; static $seq=0;
+    $param='';
+    if ($tid===3 && $id) {
+        $config=$svc->config($svc->owned(1000,$id),null,false);
+        $param=json_encode(['bepusdt_test'=>1]+lib\BepusdtAccount::testVersion($config));
+    }
+    $trade='2026100999'.str_pad((string)++$seq,9,'0',STR_PAD_LEFT);
+    $DB->insert('order',['trade_no'=>$trade,'out_trade_no'=>'business-'.$trade,'uid'=>1000,'type'=>$type,'tid'=>$tid,'channel'=>$parent,'subchannel'=>$id,
+        'name'=>'合成支付','money'=>$amount,'realmoney'=>$amount,'getmoney'=>$amount,'param'=>$param,'addtime'=>'NOW()','status'=>0,
+        'notify_url'=>'https://example.invalid/notify','return_url'=>'https://example.invalid/return']);
+    return $DB->find('order','*',['trade_no'=>$trade]);
+}
 function receipt($o,$changes=[]){global $DB;$b=$DB->find('bepusdt_order','*',['trade_no'=>$o['trade_no']]);$data=array_merge(['order_id'=>$o['trade_no'],'trade_id'=>$b['provider_id'],'amount'=>1,'token'=>$b['address'],'actual_amount'=>'0.14','status'=>2,'block_transaction_id'=>'tx-'.$o['trade_no']],$changes);$data['signature']=Client::sign($data,'synthetic-token');return $data;}
 $o=makeOrder($id,3);$channel=lib\Channel::getSub($id);$url=$gateway->create($o,$channel);check($url===$gateway->create($o,$channel)&&FakeClient::$calls===1,'create reused without upstream recreation');$gateway->notify($o['trade_no'],receipt($o));check($DB->findColumn('order','status',['trade_no'=>$o['trade_no']])==1,'test receipt paid');check(!empty($svc->owned(1000,$id)['tested_at']),'payment test unlocks account');
 $svc->action(1000,$id,'enable');$svc->action(1000,$id,'default');$route=lib\Channel::getSubmitInfo($type,'usdt.trc20',1000,$gid,1);check($route['subchannel']==$id&&$route['rate']===100,'merchant route zero fee');check(isset(lib\Channel::getTypes(1000,$gid)[$type]),'type enumerated');
@@ -86,4 +99,5 @@ $archive=makeOrder($id);$gateway->create($archive,$channel);$svc->action(1000,$i
 result(spawn(['setup'=>true]));$configured=$DB->getColumn("SELECT v FROM pre_config WHERE k='bepusdt_parent'");$template=$DB->find('channel','*',['id'=>$configured]);check($template['plugin']==='bepusdt'&&$template['status']==0&&$template['mode']==1,'CLI migration creates disabled direct template');
 $count=$DB->getColumn('SELECT COUNT(*) FROM pre_channel');result(spawn(['setup'=>true]));check($DB->getColumn('SELECT COUNT(*) FROM pre_channel')==$count,'CLI migration idempotent');
 require __DIR__.'/bepusdt-multichain.php';
+require __DIR__.'/bepusdt-platform.php';
 echo "BEpusdt subscription: $checks checks passed\n";

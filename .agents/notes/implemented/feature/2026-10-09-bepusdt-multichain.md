@@ -14,6 +14,8 @@ Status: implemented
 
 ## Related decisions
 
+托管网关沿用这里的 12 个组合和每网络独立到账测试。统一网关凭据、指定地址与商户归属的边界见[平台托管决策](../architecture/2026-12-15-bepusdt-platform-hosting.md)。
+
 与商户订阅网关笔记部分重叠：替代首期固定 TRC20 的范围限制，沿用账号验收、订单快照与权益隔离。通用商户通道和运营笔记的共享名额与无平台兜底规则仍适用，不改变支付宝原生码匹配。
 
 ## Alternatives considered

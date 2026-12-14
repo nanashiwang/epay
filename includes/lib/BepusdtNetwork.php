@@ -18,22 +18,48 @@ final class BepusdtNetwork
         'usdc.base'=>['coin'=>'USDC','network'=>'Base','family'=>'evm'],
         'usdc.solana'=>['coin'=>'USDC','network'=>'Solana','family'=>'solana'],
     ];
+
     public static function label($type)
     {
         if (!isset(self::TYPES[$type])) throw new \InvalidArgumentException('不支持的币种与网络');
         return self::TYPES[$type]['coin'].' / '.self::TYPES[$type]['network'];
     }
+
+    public static function family($type)
+    {
+        self::label($type);
+        return self::TYPES[$type]['family'];
+    }
+
     public static function address($type,$address)
     {
         self::label($type);
         if ($address==='') return;
         $patterns=['tron'=>'/\AT[1-9A-HJ-NP-Za-km-z]{33}\z/D','evm'=>'/\A0x[0-9a-fA-F]{40}\z/D','solana'=>'/\A[1-9A-HJ-NP-Za-km-z]{32,44}\z/D'];
         $family=self::TYPES[$type]['family'];
-        if (!preg_match($patterns[$family],$address) || ($family==='solana' && self::base58Length($address)!==32)) throw new \InvalidArgumentException('收款地址与所选网络不符，或留空由网关分配');
+        if (!preg_match($patterns[$family],$address) || ($family==='solana' && self::base58Length($address)!==32) || ($family==='tron' && self::base58Length($address)!==25)) throw new \InvalidArgumentException('收款地址与所选网络不符');
     }
+
+    public static function normalizeAddress(string $type,string $address): string
+    {
+        self::address($type,$address);
+        return self::receiptAddress($type,$address);
+    }
+
+    public static function sameAddress(string $type,string $a,string $b): bool
+    {
+        return self::receiptAddress($type,$a)===self::receiptAddress($type,$b);
+    }
+
+    // Administrator plugins also support older types outside the merchant catalog.
+    public static function receiptAddress(string $type,string $address): string
+    {
+        $evm=(self::TYPES[$type]['family']??null)==='evm' || in_array($type,['usdt.xlayer','usdc.xlayer'],true);
+        return $evm?strtolower($address):$address;
+    }
+
     private static function base58Length($value)
     {
-        // A TRON address is also Base58, but is not a 32-byte Solana public key.
         $alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';$bytes=[];
         foreach (str_split($value) as $char) {
             $carry=strpos($alphabet,$char);
@@ -42,6 +68,7 @@ final class BepusdtNetwork
         }
         return count($bytes)+strspn($value,'1');
     }
+
     public static function parents(array $conf)
     {
         $parents=json_decode($conf['bepusdt_parents']??'{}',true);
@@ -50,13 +77,21 @@ final class BepusdtNetwork
         if (!empty($conf['bepusdt_parent'])) $parents['usdt.trc20']=(int)$conf['bepusdt_parent'];
         return $parents;
     }
+
     public static function available($db,array $conf)
     {
+        $parents=self::parents($conf);
+        if (!$parents) return [];
+        $ids=implode(',',array_map('intval',array_values($parents)));
+        $rows=$db->getAll("SELECT C.id,C.config,T.name FROM pre_channel C JOIN pre_type T ON T.id=C.type
+            WHERE C.id IN ($ids) AND C.plugin='bepusdt' AND C.mode=1 AND C.status=0 AND T.status=1");
+        $templates=array_column($rows?:[],null,'id');
         $result=[];
-        foreach (self::parents($conf) as $type=>$id) {
-            $p=$db->getRow('SELECT C.*,T.name typename,T.status type_status FROM pre_channel C JOIN pre_type T ON T.id=C.type WHERE C.id=:id',[':id'=>(int)$id]);
-            if (!$p || $p['typename']!==$type || (int)$p['type_status']!==1 || $p['plugin']!=='bepusdt' || (int)$p['mode']!==1 || (int)$p['status']!==0 || (json_decode($p['config'],true)['bepusdt_managed']??null)!==1) continue;
-            $result[]=['type'=>$type,'name'=>self::label($type),'family'=>self::TYPES[$type]['family']];
+        foreach ($parents as $type=>$id) {
+            $p=$templates[(int)$id]??null;
+            if ($p && $p['name']===$type && (json_decode($p['config'],true)['bepusdt_managed']??null)===1) {
+                $result[]=['type'=>$type,'name'=>self::label($type),'family'=>self::family($type)];
+            }
         }
         return $result;
     }

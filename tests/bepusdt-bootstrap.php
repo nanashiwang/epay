@@ -1,5 +1,5 @@
 <?php
-if (PHP_SAPI!=='cli') exit;
+if (PHP_SAPI!=='cli' && !(PHP_SAPI==='cli-server' && defined('BEPUSDT_LOOPBACK_TEST'))) exit;
 $dbName=getenv('EPAY_TEST_DB')?:'';
 if (!preg_match('/\Aepay_bepusdt_[a-z0-9_]*test\z/D',$dbName)) exit("Refusing non-test database\n");
 define('IN_CRONLITE',true);define('ROOT',dirname(__DIR__).'/');define('SYSTEM_ROOT',ROOT.'includes/');define('PLUGIN_ROOT',ROOT.'plugins/');define('SYS_KEY','synthetic-test-only');

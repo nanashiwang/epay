@@ -64,8 +64,8 @@ class BepusdtClient
         $d=$response['data'];
         if (($d['order_id']??null)!==$params['order_id'] || ($d['fiat']??null)!=='CNY' || !is_string($d['trade_id']??null) || !preg_match('/\A[a-zA-Z0-9_-]{1,64}\z/D',$d['trade_id']) || self::decimal($d['amount']??null,2)!==$amount || ($d['status']??null)!==1) throw new \RuntimeException('网关订单与请求不一致，请核对订单');
         if (($d['trade_type']??null)!==$params['trade_type']) throw new \RuntimeException('网关未确认一致的币种与网络，请使用兼容 BEpusdt v1.24.2 的接口');
-        if (!is_string($d['token']??null) || !preg_match('/\A[a-zA-Z0-9:_-]{20,128}\z/D',$d['token']) || (!empty($params['address']) && $params['address']!==$d['token'])) throw new \RuntimeException('网关收款地址不一致');
-        if (isset(BepusdtNetwork::TYPES[$params['trade_type']])) BepusdtNetwork::address($params['trade_type'],$d['token']);
+        if (!is_string($d['token']??null) || !preg_match('/\A[a-zA-Z0-9:_-]{20,128}\z/D',$d['token']) || (!empty($params['address']) && !BepusdtNetwork::sameAddress($params['trade_type'],$params['address'],$d['token']))) throw new \RuntimeException('网关收款地址不一致');
+        if (isset(BepusdtNetwork::TYPES[$params['trade_type']])) $d['token']=BepusdtNetwork::normalizeAddress($params['trade_type'],$d['token']);
         $d['actual_amount']=self::decimal($d['actual_amount']??null);
         if ($d['actual_amount']==='0') throw new \RuntimeException('网关币额不正确');
         $seconds=$d['expiration_time']??null;
@@ -81,7 +81,7 @@ class BepusdtClient
         if (empty($snapshot['provider_id'])) throw new \InvalidArgumentException('缺少网关单号，请在网关后台按本地订单号核对');
         $response=$this->post('api/v1/pay/info',['trade_id'=>$snapshot['provider_id']]);
         $d=$response['data']??null;
-        if (($response['status_code']??null)!==200 || !is_array($d) || ($d['trade_id']??null)!==$snapshot['provider_id'] || ($d['order_id']??null)!==$snapshot['trade_no'] || ($d['fiat']??null)!=='CNY' || ($d['trade_type']??null)!==$snapshot['network'] || ($d['token']??null)!==$snapshot['address'] || self::decimal($d['money']??null,2)!==self::decimal($snapshot['money'],2) || self::decimal($d['actual_amount']??null)!==self::decimal($snapshot['coin_amount']) || !in_array($d['status']??null,[1,2,3],true)) throw new \RuntimeException('网关查询证据不完整或与订单不一致');
+        if (($response['status_code']??null)!==200 || !is_array($d) || ($d['trade_id']??null)!==$snapshot['provider_id'] || ($d['order_id']??null)!==$snapshot['trade_no'] || ($d['fiat']??null)!=='CNY' || ($d['trade_type']??null)!==$snapshot['network'] || !is_string($d['token']??null) || !BepusdtNetwork::sameAddress($snapshot['network'],$d['token'],$snapshot['address']) || self::decimal($d['money']??null,2)!==self::decimal($snapshot['money'],2) || self::decimal($d['actual_amount']??null)!==self::decimal($snapshot['coin_amount']) || !in_array($d['status']??null,[1,2,3],true)) throw new \RuntimeException('网关查询证据不完整或与订单不一致');
         return [1=>'网关报告待付款，请核对付款窗口',2=>'网关报告已付款，请在网关重发原始签名回调',3=>'网关报告已过期，请核对是否存在迟到付款'][$d['status']];
     }
 

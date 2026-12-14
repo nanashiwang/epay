@@ -6,7 +6,8 @@ use lib\MerchantChannelCatalog as Catalog;
 use lib\Channel;
 $conf['merchant_channels']=1;
 foreach (['install','collection','bepusdt','merchant-channel'] as $file) foreach(explode(';',file_get_contents(ROOT.'install/'.$file.'.sql')) as $sql) if(trim($sql)!=='') $DB->exec($sql);
-foreach (['merchant_channel_template','merchant_channel_account','merchant_channel_route','merchant_channel_order','merchant_channel_audit','bepusdt_account','bepusdt_route','bepusdt_order','bepusdt_audit','subscription_purchase','subscription_event','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+foreach (['merchant_channel_template','merchant_channel_account','merchant_channel_route','merchant_channel_order','merchant_channel_audit','bepusdt_platform','bepusdt_platform_audit','bepusdt_address','bepusdt_account','bepusdt_route','bepusdt_order','bepusdt_audit','subscription_purchase','subscription_event','collection_account','collection_route','collection_notify'] as $table) $DB->exec('DELETE FROM pre_'.$table);
+\lib\BepusdtPlatform::ensureSchema($DB);
 $key=tempnam(sys_get_temp_dir(),'channel-key-');file_put_contents($key,random_bytes(32));putenv('EPAY_COLLECTION_KEY_FILE='.$key);register_shutdown_function(fn()=>unlink($key));
 $checks=0;
 function check($value,$label){global $checks;if(!$value)throw new RuntimeException('FAIL: '.$label);$checks++;}
@@ -97,6 +98,14 @@ $beType=$DB->insert('type',['name'=>'usdt.trc20','showname'=>'USDT','status'=>1]
 $beInput=['name'=>'BE quota','endpoint'=>'https://8.8.8.8/','token'=>'synthetic-be-token','timeout'=>'1200'];
 reject(fn()=>(new lib\BepusdtAccount($DB))->save(1000,$beInput,$beParent),'BE consumes total quota');
 $svc->action(1000,$qq,'archive');$be=(new lib\BepusdtAccount($DB))->save(1000,$beInput,$beParent);check(Channels::count($DB,1000)===4,'BE and native share restored slot');
+$conf['bepusdt_parent']=$beParent;
+$DB->update('bepusdt_platform',['enabled'=>1,'verified_at'=>'NOW()','networks'=>'["usdt.trc20"]','endpoint'=>$beInput['endpoint'],
+    'secret'=>lib\GatewaySecrets::encrypt(['token'=>bin2hex(random_bytes(24))],0,'bepusdt-platform')],['id'=>1]);
+$hosted=['gateway_mode'=>'platform','trade_type'=>'usdt.trc20','address'=>'T'.str_repeat('C',33)];
+$beAccounts=new lib\BepusdtAccount($DB);
+reject(fn()=>$beAccounts->save(1000,$hosted,$beParent),'hosted and self share SaaS quota with native and generic accounts');
+$hostedId=$beAccounts->save(1000,['id'=>$be]+$hosted,$beParent);
+check($hostedId==$be && Channels::count($DB,1000)===4,'mode switch consumes the original slot');
 $DB->update('user',['endtime'=>'2020-01-01 00:00:00'],['uid'=>1000]);check(Channel::getSubmitInfo(1,'alipay',1000,$gid,1)===false,'expired native route stops');reject(fn()=>$nativeSvc->save(1000,['name'=>'x'],$nativeParent),'expired native creation rejected');$DB->update('user',['endtime'=>$expiry],['uid'=>1000]);
 $rollback=makeOrder($wx,3,'{"merchant_channel_test":1}');Channels::prepare($DB,$rollback,Channel::getSub($wx),'submit');$DB->exec("CREATE TRIGGER bt_channel_fail BEFORE INSERT ON pre_merchant_channel_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic failure'");
 reject(fn()=>Channels::settle($DB,$rollback,'rollback-provider'),'receipt audit failure aborts transaction');$DB->exec('DROP TRIGGER bt_channel_fail');check($DB->findColumn('order','status',['trade_no'=>$rollback['trade_no']])==0 && !$DB->findColumn('merchant_channel_order','paid_at',['trade_no'=>$rollback['trade_no']]),'settlement and receipt roll back together');

@@ -140,7 +140,7 @@
       "id": "bepusdt",
       "category": "支付配置",
       "title": "配置 USDT / USDC / BEpusdt",
-      "summary": "按币种与网络配置网关、独立验收及默认路由。",
+      "summary": "选择平台托管或自有网关，直达商户本人钱包。",
       "keywords": [
         "USDT",
         "USDC",
@@ -151,7 +151,11 @@
         "虚拟币",
         "链上",
         "Token",
-        "BEpusdt"
+        "BEpusdt",
+        "平台托管",
+        "托管网关",
+        "本人地址",
+        "统一网关"
       ]
     },
     {
@@ -264,14 +268,17 @@
       "id": "admin_setup",
       "category": "管理员",
       "title": "管理员：启用功能与运行检查",
-      "summary": "理解迁移、主密钥、worker 和上线验收顺序。",
+      "summary": "查看迁移、主密钥、托管网关和运行检查。",
       "keywords": [
         "部署",
         "初始化",
         "迁移",
         "运维",
         "worker",
-        "回滚"
+        "回滚",
+        "BEpusdt",
+        "托管网关",
+        "平台网关"
       ]
     },
     {

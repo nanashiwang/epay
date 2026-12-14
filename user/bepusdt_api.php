@@ -17,32 +17,20 @@ try {
     switch ($act) {
         case 'list':
             [$u,$g,$policy]=\lib\MerchantSubscription::current($DB,$uid);
-            bepusdt_reply(['code'=>0,'data'=>$svc->listing($uid),'networks'=>\lib\BepusdtNetwork::available($DB,$conf),'subscription'=>['name'=>$g['name']??'默认套餐','endtime'=>$u['endtime'],'active'=>$policy['active'],'limit'=>$policy['limit'],'self_service'=>$policy['self_service'],'used'=>$policy['self_service']?\lib\MerchantChannel::count($DB,$uid):count($svc->listing($uid))]]);
+            $platform=\lib\BepusdtPlatform::publicStatus($DB,$conf);
+            $accounts=$svc->listing($uid,$platform);
+            bepusdt_reply(['code'=>0,'data'=>$accounts,'platform'=>$platform,'networks'=>\lib\BepusdtNetwork::available($DB,$conf),'subscription'=>['name'=>$g['name']??'默认套餐','endtime'=>$u['endtime'],'active'=>$policy['active'],'limit'=>$policy['limit'],'self_service'=>$policy['self_service'],'used'=>$policy['self_service']?\lib\MerchantChannel::count($DB,$uid):count($accounts)]]);
         case 'save':
             $tradeType=$_POST['trade_type']??'usdt.trc20';
             $parents=\lib\BepusdtNetwork::parents($conf);
-            if (empty($parents[$tradeType])) throw new InvalidArgumentException('该币种与网络尚未开通，请联系管理员更新收款模板');
-            $id=$svc->save($uid,$_POST,(int)$parents[$tradeType]);
-            bepusdt_reply(['code'=>0,'id'=>$id,'msg'=>'配置已保存，请校验接口并测试到账']);
+            $id=$svc->save($uid,$_POST,(int)($parents[$tradeType]??0));
+            bepusdt_reply(['code'=>0,'id'=>$id,'msg'=>($_POST['gateway_mode']??'self')==='platform'?'托管地址已保存，请创建测试收款':'配置已保存，请校验接口并测试到账']);
         case 'verify':
-            $svc->verify($uid,$id); bepusdt_reply(['code'=>0,'msg'=>'接口签名校验通过；请继续测试收款与到账回调']);
+            bepusdt_reply(['code'=>0,'msg'=>$svc->verify($uid,$id)]);
         case 'enable': case 'disable': case 'default': case 'unroute': case 'archive':
             $svc->action($uid,$id,$act); bepusdt_reply(['code'=>0,'msg'=>'设置已更新']);
         case 'test':
-            \lib\MerchantSubscription::requireActive($DB,$uid);
-            $r=$svc->owned($uid,$id);
-            if (!$r['verified_at']) throw new InvalidArgumentException('请先校验接口');
-            $amount=\lib\BepusdtClient::decimal($_POST['amount']??'1.00',2);
-            if ((float)$amount<0.1 || (float)$amount>100) throw new InvalidArgumentException('测试金额须为 0.10–100.00 元');
-            $trade=\lib\DbTransaction::run($DB,function() use($DB,$svc,$uid,$id,$r,$amount,$siteurl,$clientip) {
-                $svc->owned($uid,$id,true);
-                $old=$DB->getRow('SELECT O.trade_no FROM pre_order O WHERE O.uid=:uid AND O.subchannel=:id AND O.tid=3 AND O.status=0 AND O.addtime>DATE_SUB(NOW(),INTERVAL 1 HOUR) ORDER BY O.addtime DESC LIMIT 1',[':uid'=>$uid,':id'=>$id]);
-                if ($old) return $old['trade_no'];
-                $trade=date('YmdHis').random_int(10000,99999); $url=$siteurl.'user/bepusdt.php?paid='.$trade;
-                $type=$DB->findColumn('channel','type',['id'=>$r['channel']]);
-                $DB->insert('order',['trade_no'=>$trade,'out_trade_no'=>'bepusdt-test-'.$trade,'uid'=>$uid,'tid'=>3,'type'=>$type,'channel'=>$r['channel'],'subchannel'=>$id,'name'=>\lib\BepusdtNetwork::label($r['trade_type']).' 收款测试','money'=>$amount,'realmoney'=>$amount,'getmoney'=>$amount,'addtime'=>'NOW()','status'=>0,'notify_url'=>$url,'return_url'=>$url,'domain'=>$_SERVER['HTTP_HOST'],'ip'=>$clientip,'param'=>json_encode(['bepusdt_test'=>1])]);
-                $svc->audit($uid,$id,'创建测试订单',$trade); return $trade;
-            });
+            $trade=$svc->testOrder($uid,$id,$_POST['amount']??'1.00');
             bepusdt_reply(['code'=>0,'url'=>'/pay/submit/'.$trade.'/']);
         case 'retry':
             $trade=$_POST['trade_no']??'';
