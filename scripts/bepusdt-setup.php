@@ -3,12 +3,19 @@ if (PHP_SAPI!=='cli') exit;
 $nosession=true;
 $_SERVER['HTTP_HOST']=getenv('HTTP_HOST')?:'localhost';
 require dirname(__DIR__).'/includes/common.php';
-if (!in_array('--apply',$argv,true)) exit("用法：php scripts/bepusdt-setup.php --apply\n先备份数据库及网站外的收款加密密钥；管理员随后配置套餐售价与权益。\n");
+if (!in_array('--apply',$argv,true)) exit("用法：php scripts/bepusdt-setup.php --apply [--free-accounts=0..20]\n请先备份数据库及网站外的收款加密密钥。省略名额参数会保留站点原值。\n");
+$freeQuota=null;
+foreach (array_slice($argv,1) as $arg) {
+    if ($arg==='--apply') continue;
+    if ($freeQuota!==null || !str_starts_with($arg,'--free-accounts=')) throw new InvalidArgumentException('迁移参数不正确');
+    $freeQuota=\lib\BepusdtPlatform::parseFreeQuota(substr($arg,strlen('--free-accounts=')));
+}
 if (empty($conf['collection_parent'])) throw new RuntimeException('请先执行 collection-setup.php --apply，复用收款账号基础设施');
 $DB->db->setAttribute(PDO::ATTR_ERRMODE,PDO::ERRMODE_EXCEPTION);
 \lib\GatewaySecrets::encrypt(['check'=>1],0);
 \lib\BepusdtPlatform::ensureSchema($DB);
-\lib\DbTransaction::run($DB,function()use($DB) {
+\lib\DbTransaction::run($DB,function()use($DB,$freeQuota) {
+    if ($freeQuota!==null) \lib\BepusdtPlatform::saveFreeQuota($DB,$freeQuota,'cli:bepusdt-setup');
     $parent=$DB->getColumn("SELECT v FROM pre_config WHERE k='bepusdt_parent' FOR UPDATE");
     $map=$DB->getColumn("SELECT v FROM pre_config WHERE k='bepusdt_parents' FOR UPDATE");
     $parents=\lib\BepusdtNetwork::parents(['bepusdt_parent'=>$parent,'bepusdt_parents'=>$map?:'{}']);

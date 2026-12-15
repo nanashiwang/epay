@@ -18,4 +18,15 @@ check(lib\MerchantOnboarding::progress($DB,1000)['integrated'],'business success
 check(!lib\MerchantOnboarding::progress($DB,1001)['integrated'],'progress owner isolation');
 $DB->update('user',['endtime'=>date('Y-m-d H:i:s',time()-3600)],['uid'=>1000]);
 check(!lib\MerchantOnboarding::progress($DB,1000)['policy']['active'],'expired entitlement stays inactive');
+lib\BepusdtPlatform::saveFreeQuota($DB,12,'开通指南回归');
+foreach ([1003,1000] as $merchant) {
+    $guide=lib\MerchantOnboarding::progress($DB,$merchant);
+    check($guide['bepusdt_free']===12 && $guide['bepusdt_eligible'] && $guide['bepusdt_active'] && !$guide['policy']['active'],'新商户和到期商户在开通指南使用站点权益');
+    $view=lib\MerchantWorkspace::overview($DB,$merchant);
+    check($view['bepusdt_active'] && $view['bepusdt_limit']===12 && $view['bepusdt_enabled']===0 && $view['bepusdt_used']===0,'工作台按实际稳定币用量展示');
+}
+$DB->update('user',['pay'=>2],['uid'=>1003]); $guide=lib\MerchantOnboarding::progress($DB,1003);
+check(!$guide['bepusdt_active'] && !$guide['bepusdt_eligible'] && str_contains($guide['bepusdt_ineligible_reason'],'待审核'),'开通指南显示收款待审核');
+lib\BepusdtPlatform::saveFreeQuota($DB,0,'开通指南回归');
+check(!lib\MerchantOnboarding::progress($DB,1000)['bepusdt_active'],'关闭免费名额后原套餐到期状态生效');
 echo 'Merchant onboarding: '.($checks-$start)." checks passed\n";

@@ -28,6 +28,7 @@ if($act == 'edit'){
 }else{
 	$title = '新增用户组';
 }
+$bepSiteFreeQuota = (class_exists('\lib\BepusdtPlatform') && method_exists('\lib\BepusdtPlatform', 'freeQuota')) ? \lib\BepusdtPlatform::freeQuota($DB) : 0;
 ?>
 <style>
 .table>tbody>tr>td{vertical-align: middle;}
@@ -52,9 +53,9 @@ if($act == 'edit'){
 			<label class="col-sm-2 control-label">原 BEpusdt 权益</label>
 			<div class="col-sm-10"><select name="config[bepusdt_enabled]" class="form-control"><option value="0">未开通</option><option value="1">允许商户自配 BEpusdt（直收、零按笔服务费）</option></select><p class="help-block">在会员售价中设置按月周期；到期停止新交易，在途订单继续确认。支持商户自有网关，也可在 <a href="./bepusdt_platform.php">BEpusdt 平台托管</a> 配置统一托管网关与开放网络，供商户仅填本人钱包地址直收。</p></div>
 		</div>
-		<div class="form-group"><label class="col-sm-2 control-label">网关账号数</label><div class="col-sm-10"><input name="config[bepusdt_accounts]" type="number" min="1" max="20" value="1" class="form-control"><p class="help-block">仅用于旧 BEpusdt 套餐；通用自助套餐使用下方总数。</p></div></div>
-        <div class="form-group"><label class="col-sm-2 control-label">商户自配通道</label><div class="col-sm-10"><select name="config[merchant_channels_enabled]" class="form-control"><option value="0">沿用原有渠道模式</option><option value="1">包月自助：商户配置自己的支付通道</option></select><p class="help-block">支付宝、微信、QQ、易支付及 BEpusdt（可在 <a href="./bepusdt_platform.php">BEpusdt 平台托管</a> 管理平台统一托管网关与开放币种网络）。商户直收，零按笔平台服务费；未配置或到期不使用平台通道兜底。下方通道选择为“关闭”时仍禁止该支付方式；其余选项在自助模式下只表示开放。</p></div></div>
-        <div class="form-group"><label class="col-sm-2 control-label">自助账号总数</label><div class="col-sm-10"><input name="config[merchant_channels_accounts]" type="number" min="1" max="20" value="5" class="form-control"><p class="help-block">所有支付方式合计，包括支付宝原生码与 BEpusdt。请设置按月售价及周期。</p></div></div>
+		<div class="form-group"><label class="col-sm-2 control-label">网关账号数</label><div class="col-sm-10"><input name="config[bepusdt_accounts]" type="number" min="1" max="20" value="1" class="form-control"><p class="help-block">仅用于旧 BEpusdt 套餐；通用自助套餐使用下方总数。全站合格商户的稳定币免费名额可在 <a href="./bepusdt_platform.php">BEpusdt 平台托管</a> 独立配置（当前站点免费名额：<?php echo (int)$bepSiteFreeQuota; ?> 个）；套餐限额高于站点免费名额时保留较高套餐上限。</p></div></div>
+        <div class="form-group"><label class="col-sm-2 control-label">商户自配通道</label><div class="col-sm-10"><select name="config[merchant_channels_enabled]" class="form-control"><option value="0">沿用原有渠道模式</option><option value="1">包月自助：商户配置自己的支付通道</option></select><p class="help-block">支付宝、微信、QQ、易支付及 BEpusdt（可在 <a href="./bepusdt_platform.php">BEpusdt 平台托管</a> 管理平台统一托管网关、开放币种网络与站点级免费名额）。商户直收，零按笔平台服务费；未配置或到期不使用平台通道兜底。下方通道选择为“关闭”时仍禁止该支付方式；其余选项在自助模式下只表示开放。</p></div></div>
+        <div class="form-group"><label class="col-sm-2 control-label">自助账号总数</label><div class="col-sm-10"><input name="config[merchant_channels_accounts]" type="number" min="1" max="20" value="5" class="form-control"><p class="help-block">所有付费自助支付方式合计，包括支付宝原生码；当 <a href="./bepusdt_platform.php">BEpusdt 平台托管</a> 开启站点免费名额时，免费额度内的 BEpusdt 账号不占用其他付费通道名额（仅超出免费名额的部分计入总数，更高套餐权益完整保留）。请设置按月售价及周期。</p></div></div>
 		<div class="form-group">
 			<label class="col-sm-2 control-label">通道费率</label>
 			<div class="col-sm-10">

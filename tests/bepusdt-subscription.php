@@ -100,4 +100,5 @@ result(spawn(['setup'=>true]));$configured=$DB->getColumn("SELECT v FROM pre_con
 $count=$DB->getColumn('SELECT COUNT(*) FROM pre_channel');result(spawn(['setup'=>true]));check($DB->getColumn('SELECT COUNT(*) FROM pre_channel')==$count,'CLI migration idempotent');
 require __DIR__.'/bepusdt-multichain.php';
 require __DIR__.'/bepusdt-platform.php';
+require __DIR__.'/bepusdt-free-quota.php';
 echo "BEpusdt subscription: $checks checks passed\n";

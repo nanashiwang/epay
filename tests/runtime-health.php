@@ -22,8 +22,14 @@ try {
     $DB->update('bepusdt_account',['secret'=>$platformSecret],['id'=>99999999]);
     check(!healthRow(Health::check($DB,$conf),'收款主密钥')['ok'],'merchant sample rejects platform credentials');
     $DB->update('bepusdt_account',['secret'=>$placeholder],['id'=>99999999]);
+    lib\BepusdtPlatform::saveFreeQuota($DB,12,'运行检查');
+    $DB->exec('ALTER TABLE pre_bepusdt_platform DROP COLUMN free_accounts');
+    check(!healthRow(Health::check($DB,$conf),'收款扩展迁移')['ok'] && lib\BepusdtPlatform::freeQuota($DB)===0,'缺少站点名额列时健康检查提示迁移，原套餐仍可读取');
+    $DB->exec('ALTER TABLE pre_bepusdt_platform ADD free_accounts tinyint unsigned NOT NULL DEFAULT 0');
+    check(healthRow(Health::check($DB,$conf),'收款扩展迁移')['ok'],'补列后通过运行检查');
+    lib\BepusdtPlatform::saveFreeQuota($DB,12,'运行检查');
     $DB->exec('ALTER TABLE pre_bepusdt_account DROP INDEX uniq_bepusdt_active_addr');
-    check(!healthRow(Health::check($DB,$conf),'收款扩展迁移')['ok'],'missing wallet uniqueness constraint fails health');
+    check(!healthRow(Health::check($DB,$conf),'收款扩展迁移')['ok'] && lib\BepusdtPlatform::freeQuota($DB)===0,'缺少归属约束时停发免费名额且提示迁移');
     $DB->exec('ALTER TABLE pre_bepusdt_account ADD UNIQUE KEY uniq_bepusdt_active_addr (active_address_key)');
     $DB->exec('RENAME TABLE pre_payment_review TO pre_payment_review_hidden');
     check(!healthRow(Health::check($DB,$conf),'收款扩展迁移')['ok'],'missing migration fails');$DB->exec('RENAME TABLE pre_payment_review_hidden TO pre_payment_review');

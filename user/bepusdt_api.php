@@ -11,15 +11,17 @@ try {
     foreach ($_POST as $value) if (!is_string($value)) throw new InvalidArgumentException('请求字段格式不正确');
     if (!in_array($act,['list','records'],true)) {
         if ($_SERVER['REQUEST_METHOD']!=='POST' || !is_string($_POST['csrf']??null) || empty($_SESSION['bepusdt_csrf']) || !hash_equals($_SESSION['bepusdt_csrf'],$_POST['csrf'])) { http_response_code(403); throw new InvalidArgumentException('页面验证已过期，请刷新重试'); }
-        if ((int)$userrow['status']!==1) throw new InvalidArgumentException('商户当前不可操作收款账号');
+        if ((int)$userrow['status']!==1) throw new InvalidArgumentException('商户已停用，暂不能操作收款账号');
     }
     $id=(int)($_POST['id']??0);
     switch ($act) {
         case 'list':
-            [$u,$g,$policy]=\lib\MerchantSubscription::current($DB,$uid);
-            $platform=\lib\BepusdtPlatform::publicStatus($DB,$conf);
-            $accounts=$svc->listing($uid,$platform);
-            bepusdt_reply(['code'=>0,'data'=>$accounts,'platform'=>$platform,'networks'=>\lib\BepusdtNetwork::available($DB,$conf),'subscription'=>['name'=>$g['name']??'默认套餐','endtime'=>$u['endtime'],'active'=>$policy['active'],'limit'=>$policy['limit'],'self_service'=>$policy['self_service'],'used'=>$policy['self_service']?\lib\MerchantChannel::count($DB,$uid):count($accounts)]]);
+            $subscription=\lib\BepusdtAccount::entitlement($DB,$uid);
+            $networks=\lib\BepusdtNetwork::available($DB,$conf,$subscription['channels']);
+            unset($subscription['channels']);
+            if ($subscription['free_limit']===0) $subscription['active']=$subscription['plan_active'];
+            $platform=\lib\BepusdtPlatform::publicStatus($DB,$conf,null,$networks);
+            bepusdt_reply(['code'=>0,'data'=>$svc->listing($uid,$platform),'platform'=>$platform,'networks'=>$networks,'subscription'=>$subscription]);
         case 'save':
             $tradeType=$_POST['trade_type']??'usdt.trc20';
             $parents=\lib\BepusdtNetwork::parents($conf);

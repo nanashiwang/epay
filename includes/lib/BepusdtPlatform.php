@@ -16,6 +16,9 @@ final class BepusdtPlatform
         foreach (explode(';', file_get_contents(ROOT.'install/bepusdt.sql')) as $sql) {
             if (trim($sql)!=='') $db->exec($sql);
         }
+        if (!$db->getColumn("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='pre_bepusdt_platform' AND column_name='free_accounts'")) {
+            $db->exec('ALTER TABLE pre_bepusdt_platform ADD free_accounts tinyint unsigned NOT NULL DEFAULT 0');
+        }
         foreach (self::COLUMNS as $column=>$definition) {
             if (!$db->getColumn("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='pre_bepusdt_account' AND column_name=:col", [':col'=>$column])) {
                 $db->exec("ALTER TABLE pre_bepusdt_account ADD `$column` $definition");
@@ -67,9 +70,10 @@ final class BepusdtPlatform
             FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='pre_bepusdt_account' AND index_name='uniq_bepusdt_active_addr'");
     }
 
-    public static function migrated($db): bool
+    public static function migrated($db,?array $row=null): bool
     {
-        return self::row($db)!==null && self::hasWalletIndex($db)
+        $row=$row??self::row($db);
+        return isset($row['free_accounts']) && self::hasWalletIndex($db)
             && (int)$db->getColumn("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='pre_bepusdt_account'
                 AND column_name IN ('gateway_mode','revision','active_address_key')")===3
             && MerchantOperations::table($db,'bepusdt_address') && MerchantOperations::table($db,'bepusdt_platform_audit');
@@ -93,18 +97,53 @@ final class BepusdtPlatform
         return $row;
     }
 
+    public static function freeQuota($db,?array $row=null): int
+    {
+        // 旧库缺列、尚未完成归属回填或配置为零时继续使用原套餐。
+        if ($row===null) {
+            try {
+                $row=$db->getRow('SELECT free_accounts FROM pre_bepusdt_platform WHERE id=1')?:[];
+            } catch (\PDOException $e) {
+                if (in_array($e->getCode(),['42S02','42S22'],true)) return 0;
+                throw $e;
+            }
+        }
+        $free=max(0,min(20,(int)($row['free_accounts']??0)));
+        return $free && self::migrated($db,$row)?$free:0;
+    }
+
+    public static function parseFreeQuota($input): int
+    {
+        if ((!is_int($input) && !is_string($input)) || !preg_match('/\A(?:0|[1-9]|1[0-9]|20)\z/D',(string)$input)) {
+            throw new \InvalidArgumentException('免费名额须为 0 至 20 的整数');
+        }
+        return (int)$input;
+    }
+
+    public static function saveFreeQuota($db,$inputQuota,string $actor): int
+    {
+        $quota=self::parseFreeQuota($inputQuota);
+        return DbTransaction::run($db,static function() use ($db,$quota,$actor) {
+            $row=self::locked($db);
+            if (!self::migrated($db,$row)) throw new \InvalidArgumentException('请先完成 BEpusdt 接入迁移');
+            $db->update('bepusdt_platform',['free_accounts'=>$quota,'updated_at'=>'NOW()'],['id'=>1]);
+            self::audit($db,$actor,'保存免费名额','每个合格商户由 '.(int)$row['free_accounts'].' 个调整为 '.$quota.' 个');
+            return $quota;
+        });
+    }
+
     private static function allowed(array $row,array $templates): array
     {
         $networks=json_decode($row['networks'],true)?:[];
         return array_values(array_filter($templates,static fn($template)=>in_array($template['type'],$networks,true)));
     }
 
-    public static function publicStatus($db,array $conf,?array $row=null): array
+    public static function publicStatus($db,array $conf,?array $row=null,?array $templates=null): array
     {
         $row=$row??self::row($db);
         $networks=[];
         if ($row && $row['enabled'] && $row['verified_at'] && $row['endpoint']!=='' && $row['secret']!=='') {
-            $networks=self::allowed($row,BepusdtNetwork::available($db,$conf));
+            $networks=self::allowed($row,$templates??BepusdtNetwork::available($db,$conf));
         }
         return ['enabled'=>(bool)$networks,'networks'=>$networks];
     }
@@ -129,11 +168,11 @@ final class BepusdtPlatform
     public static function adminStatus($db,array $conf): array
     {
         $row=self::row($db);
-        $migrated=$row && self::migrated($db);
+        $migrated=$row && self::migrated($db,$row);
         $templates=BepusdtNetwork::available($db,$conf);
         $audit=$migrated?$db->getAll('SELECT id,actor,action,detail,created_at FROM pre_bepusdt_platform_audit ORDER BY id DESC LIMIT 30'):[];
         foreach ($audit as &$entry) $entry['id']=(int)$entry['id'];
-        return ['migrated'=>(bool)$migrated,'configured'=>!empty($row['secret']) && !empty($row['endpoint']),
+        return ['migrated'=>(bool)$migrated,'free_accounts'=>self::freeQuota($db,$row??[]),'configured'=>!empty($row['secret']) && !empty($row['endpoint']),
             'enabled'=>!empty($row['enabled']),'endpoint'=>$row['endpoint']??'','has_token'=>!empty($row['secret']),
             'networks'=>json_decode($row['networks']??'[]',true)?:[],'available_templates'=>$templates,
             'revision'=>(int)($row['revision']??0),'verified_at'=>$row['verified_at']??null,'last_error'=>$row['last_error']??null,
@@ -157,6 +196,37 @@ final class BepusdtPlatform
         return array_keys(array_intersect_key(BepusdtNetwork::TYPES,$selected));
     }
 
+    /** Called under the platform write lock, shared by create() until its reservation commits. */
+    private static function requireCompatiblePendingToken($db,string $endpoint,string $token): void
+    {
+        // The account may have changed mode or been archived. Only the original snapshot identifies the instance.
+        // A signed expiry can still be followed by a paid callback signed with the original token.
+        // Keyset pages bound the PDO buffer even on connections that default to buffered queries.
+        $after='';
+        do {
+            $rows=$db->query("SELECT trade_no,uid,config_snapshot FROM pre_bepusdt_order
+                WHERE trade_no>:after AND account_id>0 AND state IN ('creating','waiting','unknown','expired')
+                ORDER BY trade_no LIMIT 128",[':after'=>$after]);
+            $count=0;
+            while ($row=$rows->fetch(\PDO::FETCH_ASSOC)) {
+                $after=$row['trade_no'];
+                ++$count;
+                try {
+                    $snapshot=GatewaySecrets::decrypt($row['config_snapshot'],$row['uid']);
+                } catch (\Throwable $e) {
+                    throw new \RuntimeException('无法核对在途订单 '.$after.' 的原网关，请检查收款主密钥和订单快照后重试。');
+                }
+                if (($snapshot['gateway_mode']??'self')!=='platform') continue;
+                if (!is_string($snapshot['appurl']??null) || !is_string($snapshot['appkey']??null)) {
+                    throw new \RuntimeException('在途托管订单 '.$after.' 的网关快照不完整，请先核对原始记录。');
+                }
+                if ($snapshot['appurl']===$endpoint && !hash_equals($snapshot['appkey'],$token)) {
+                    throw new \InvalidArgumentException('目标网关仍有使用原 Token 的在途托管订单 '.$after.'。请先停用新单，核对过期订单的迟到付款与上游重发队列。需要换密时可切换至独立实例，让旧实例保留原 Token 处理回调。');
+                }
+            }
+        } while ($count===128);
+    }
+
     public static function save($db,array $input,string $actor): bool
     {
         $endpoint=GatewayHttp::endpoint($input['endpoint']??'');
@@ -169,6 +239,10 @@ final class BepusdtPlatform
             if ($token==='' && $row['secret']==='') throw new \InvalidArgumentException('首次保存必须填写 API Token');
             $newToken=$token!=='' && ($row['secret']==='' || !hash_equals(self::credentials($row)['appkey'],$token));
             $changed=$newToken || $row['endpoint']!==$endpoint;
+            if ($changed) {
+                $targetToken=$token!==''?$token:self::credentials($row)['appkey'];
+                self::requireCompatiblePendingToken($db,$endpoint,$targetToken);
+            }
             $fields=['endpoint'=>$endpoint,'networks'=>json_encode($networks),'updated_at'=>'NOW()'];
             if ($newToken) $fields['secret']=GatewaySecrets::encrypt(['token'=>$token],0,self::PURPOSE);
             $oldNetworks=json_decode($row['networks'],true)?:[];

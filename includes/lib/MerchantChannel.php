@@ -8,6 +8,7 @@ final class MerchantChannel
     public static function installed() { return !empty($GLOBALS['conf']['merchant_channels']); }
     public static function policy($db,$uid,$lock=false)
     {
+        if ($lock) BepusdtPlatform::row($db,true);
         $p=MerchantSubscription::requireActive($db,$uid,$lock);
         if (!self::installed() || !$p['self_service']) throw new \InvalidArgumentException('当前套餐未开通通道自助配置');
         return $p;
@@ -15,15 +16,31 @@ final class MerchantChannel
     public static function selfService($db,$uid)
     {
         if ((int)$uid<=0) return false;
-        return MerchantSubscription::current($db,$uid)[2]['self_service'];
+        // 原生码写事务从这里开始读取资格。先锁平台和商户，避免配额查询沿用等待锁前的快照。
+        $lock=self::installed() && $db->db->inTransaction();
+        if ($lock) BepusdtPlatform::row($db,true);
+        return MerchantSubscription::current($db,$uid,$lock)[2]['self_service'];
+    }
+    /** 同一账号的已保存和已启用数一起读取。托管与自有使用同一张账号表。 */
+    public static function usage($db,int $uid,bool $includeOther=true): array
+    {
+        $result=['bepusdt'=>['saved'=>0,'enabled'=>0],'other'=>['saved'=>0,'enabled'=>0]];
+        $tables=['bepusdt_account'=>'bepusdt'];
+        if ($includeOther) $tables+=['merchant_channel_account'=>'other','collection_account'=>'other'];
+        foreach ($tables as $table=>$pool) {
+            if (!MerchantOperations::table($db,$table)) continue;
+            $counts=$db->getRow("SELECT COUNT(*) saved, COUNT(CASE WHEN S.status=1 THEN 1 END) enabled FROM pre_$table A
+                LEFT JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid WHERE A.uid=:uid AND A.deleted_at IS NULL",[':uid'=>$uid]);
+            if (!$counts) throw new \RuntimeException('无法读取收款账号数，请核对通道迁移');
+            foreach (['saved','enabled'] as $key) $result[$pool][$key]+=(int)$counts[$key];
+        }
+        return $result;
     }
     public static function count($db,$uid,$enabled=false)
     {
-        $count=0;
-        foreach (['merchant_channel_account','bepusdt_account','collection_account'] as $table) {
-            $count+=(int)$db->getColumn('SELECT COUNT(*) FROM pre_'.$table.' A JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid WHERE A.uid=:uid AND A.deleted_at IS NULL'.($enabled?' AND S.status=1':''),[':uid'=>$uid]);
-        }
-        return $count;
+        $usage=self::usage($db,$uid);
+        $key=$enabled?'enabled':'saved';
+        return $usage['other'][$key]+max(0,$usage['bepusdt'][$key]-BepusdtPlatform::freeQuota($db));
     }
     public static function quota($db,$uid,$enabled=false,$additional=0)
     {
@@ -98,6 +115,7 @@ final class MerchantChannel
     public function action($uid,$id,$action)
     {
         return DbTransaction::run($this->db,function() use($uid,$id,$action) {
+            BepusdtPlatform::row($this->db,true);
             MerchantSubscription::current($this->db,$uid,true);
             $r=$this->owned($uid,$id,true);
             if (in_array($action,['enable','default'],true)) {

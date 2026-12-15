@@ -1,13 +1,13 @@
 # 外部上游追踪
 
-核对日期：2026-10-09。以下项目是 Epay 的外部网关和插件来源，独立追踪，不是可直接合并进 Epay 的同源分支。本文件记录审计基线，不代表已部署版本。
+表中的 main 提交核对于 2026-10-09。以下项目是 Epay 的外部网关和插件来源，独立追踪，不是可直接合并进 Epay 的同源分支。本文件记录审计基线，不代表已部署版本。
 
 | 上游 | 用途 | 本地远端 | 本次审计 main 提交 |
 |---|---|---|---|
 | [v03413/BEpusdt](https://github.com/v03413/BEpusdt) | 独立加密货币收款网关、扫链、确认、汇率和收银台 | `bepusdt` | `aa3bd5097f258cccd5a53baed7211c74733b8332` |
 | [v03413/Epay-BEpusdt](https://github.com/v03413/Epay-BEpusdt) | 官方 PHP 接入插件，对照本地 `plugins/bepusdt/bepusdt_plugin.php` | `bepusdt-plugin` | `f85e52278327fe6182d397c8396fc3939ba471c7` |
 
-本次 GitHub 查询的网关最新正式 Release 是 [v1.24.2](https://github.com/v03413/BEpusdt/releases/tag/v1.24.2)，发布于 2026-08-03。`main` 文档及源码可能领先该版本；上线必须针对选定发布版本重新做契约测试，不把 main 功能视为稳定版已具备。
+2026-12-15 的网关发布核验记录采用当时最新的正式版 v1.24.4，覆盖 12 个币种与网络组合的指定地址建单、查单和收银台加载。PHP 插件继续以 2026-08-03 发布的 v1.24.2 为协议兼容基线。本地只读引用 `refs/remotes/bepusdt/releases/v1.24.2` 指向 `d4d3239780270227fc43ef9f210456b7395a3044`。上线前按实际实例版本核对节点与回调。[v1.24.4 Release](https://github.com/v03413/BEpusdt/releases/tag/v1.24.4) · [v1.24.2 Release](https://github.com/v03413/BEpusdt/releases/tag/v1.24.2)
 
 ## 初始化与检查
 

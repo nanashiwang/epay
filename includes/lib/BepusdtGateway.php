@@ -83,11 +83,11 @@ class BepusdtGateway
         $tid=(int)$order['tid'];
         if (!in_array($tid,[0,3],true) || !empty($GLOBALS['platform_payment']) || (int)($channel['owner_uid']??0)!==$uid) throw new \InvalidArgumentException('商户网关不能用于平台订阅或充值');
         if (!$platform) throw new \InvalidArgumentException('请联系管理员完成 BEpusdt 地址归属迁移');
-        $policy=MerchantSubscription::requireActive($this->db,$uid);
+        $entitlement=BepusdtAccount::requireEntitlement($this->db,$uid,true,$platform);
         $accounts=new BepusdtAccount($this->db);
         $r=$accounts->owned($uid,$account,true);
         if ((int)$order['subchannel']!==$account || (int)$order['channel']!==(int)$r['channel'] || $r['trade_type']!==$order['typename']) throw new \InvalidArgumentException('订单币种网络或收款账号不一致');
-        if (isset($policy['channels'][$order['type']]) && (int)$policy['channels'][$order['type']]['channel']===0) throw new \InvalidArgumentException('套餐已关闭该支付方式');
+        BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$r['trade_type'],(int)$r['channel'],$entitlement['channels'],true);
         $current=$accounts->config($r,$platform);
         if ($current['gateway_mode']==='platform') {
             if (!$current['platform_available'] || $current['address']==='') throw new \InvalidArgumentException('平台托管已暂停或收款地址未就绪');
@@ -99,7 +99,7 @@ class BepusdtGateway
             $route=BepusdtAccount::route($this->db,$uid,$order['type'],$order['typename'],$order['money']);
             if (!$route || (int)$route['subchannel']!==$account || !$r['status'] || !$r['tested_at']) throw new \InvalidArgumentException('默认账号未就绪，请从业务站重新下单');
         }
-        if (!empty($order['combine']) || BepusdtClient::decimal($order['money'],2)!==BepusdtClient::decimal($order['realmoney'],2) || BepusdtClient::decimal($order['money'],2)!==BepusdtClient::decimal($order['getmoney'],2)) throw new \RuntimeException('包月直收订单金额不一致');
+        if (!empty($order['combine']) || BepusdtClient::decimal($order['money'],2)!==BepusdtClient::decimal($order['realmoney'],2) || BepusdtClient::decimal($order['money'],2)!==BepusdtClient::decimal($order['getmoney'],2)) throw new \RuntimeException('商户直收订单金额不一致');
         return $current;
     }
 

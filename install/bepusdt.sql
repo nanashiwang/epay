@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS `pre_subscription_event` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS `pre_bepusdt_platform` (
  `id` tinyint unsigned NOT NULL, `enabled` tinyint unsigned NOT NULL DEFAULT 0,
+ `free_accounts` tinyint unsigned NOT NULL DEFAULT 0,
  `endpoint` varchar(250) NOT NULL DEFAULT '', `secret` text NOT NULL, `networks` text NOT NULL,
  `revision` int unsigned NOT NULL DEFAULT 1, `verified_at` datetime DEFAULT NULL,
  `last_error` varchar(200) DEFAULT NULL, `updated_at` datetime NOT NULL,

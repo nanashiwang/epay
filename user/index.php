@@ -116,6 +116,19 @@ if($conf['verifytype']==1 && empty($userrow['phone'])){
 if(empty($userrow['pwd'])){
 	echo '<div class="alert alert-warning"><span class="btn-sm btn-warning">提示</span>&nbsp;您还没有设置登录密码，请&nbsp;<a href="userinfo.php?mod=account" class="btn btn-default btn-xs">点此设置</a>，设置登录密码之后你就可以使用手机号/邮箱+密码登录</div>';
 }
+
+$bepIndexFreeQuota = (!empty($conf['bepusdt_parent']) && class_exists('\lib\BepusdtPlatform') && method_exists('\lib\BepusdtPlatform', 'freeQuota')) ? \lib\BepusdtPlatform::freeQuota($DB) : 0;
+if($bepIndexFreeQuota > 0){
+	$bepIndexReason = (class_exists('\lib\BepusdtAccount') && method_exists('\lib\BepusdtAccount', 'ineligibleReason'))
+		? \lib\BepusdtAccount::ineligibleReason($userrow)
+		: (((int)$userrow['status'] !== 1) ? '商户已停用，暂不能操作收款账号' : (((int)$userrow['pay'] === 2) ? '收款权限待审核' : (((int)$userrow['pay'] !== 1) ? '商户尚未开通收款权限' : ((!empty($conf['cert_force']) && empty($userrow['cert'])) ? '请先完成强制实名认证' : ''))));
+	$bepIndexQualifyHref = (!empty($conf['cert_force']) && empty($userrow['cert'])) ? './certificate.php' : './userinfo.php';
+	if($bepIndexReason === ''){
+		echo '<div class="alert alert-info"><b>USDT / USDC 稳定币免费直收：</b>本站已向合格商户免费开放 <b>'.(int)$bepIndexFreeQuota.'</b> 个稳定币收款账号名额（平台托管仅填本人钱包或自有 BEpusdt 网关共用，零按笔平台服务费，无需购买付费套餐）。 <a href="./bepusdt.php" class="btn btn-primary btn-xs">前往配置稳定币收款</a></div>';
+	}else{
+		echo '<div class="alert alert-warning"><b>USDT / USDC 稳定币免费直收：</b>本站为合格商户提供 <b>'.(int)$bepIndexFreeQuota.'</b> 个免费收款名额（无需购买套餐）；当前账号暂不可配置：'.htmlspecialchars($bepIndexReason, ENT_QUOTES, 'UTF-8').'，请先完成账户审核或实名要求。 <a href="'.$bepIndexQualifyHref.'" class="btn btn-default btn-xs">核对账户资格</a></div>';
+	}
+}
 ?>
 
           <div class="row row-sm text-center">
@@ -315,10 +328,15 @@ function renderIncomeEmpty(message, colspan) {
 	$('#incomeTableBody').html('<tr><td colspan="' + (colspan || 2) + '" class="income-empty">' + message + '</td></tr>');
 }
 
+var knownPayTypeIcons = {alipay:1,bank:1,ecny:1,jdpay:1,paypal:1,qqpay:1,tenpay:1,wechat:1,wxpay:1};
+function renderPayTypeIcon(name, width) {
+	return knownPayTypeIcons[name] ? '<img src="/assets/icon/' + name + '.ico" width="' + width + '">&nbsp;' : '';
+}
+
 function renderIncomeStats(data) {
 	var headHtml = '<tr><th>日期</th>';
 	$.each(data.channels, function(i, channel) {
-		headHtml += '<th><img src="/assets/icon/' + channel.name + '.ico" width="16" onerror="this.style.display=\'none\'">&nbsp;' + channel.showname + '</th>';
+		headHtml += '<th>' + renderPayTypeIcon(channel.name, '16') + channel.showname + '</th>';
 	});
 	headHtml += '<th>每日合计</th></tr>';
 	$('#incomeTableHead').html(headHtml);
@@ -384,7 +402,7 @@ $(document).ready(function(){
 			$('#transfer_today_all').html(data.transfer_today_all);
 			$('#transfer_lastday_all').html(data.transfer_lastday_all);
 			$.each(data.channels, function (i, item) {
-				$('#paytypes').append('<th style="text-align:center;"><img src="/assets/icon/'+item.name+'.ico" width="18px">&nbsp;'+item.showname+'</th>');
+				$('#paytypes').append('<th style="text-align:center;">'+renderPayTypeIcon(item.name,'18px')+item.showname+'</th>');
 			});
 			$.each(data.channels, function (i, item) {
 				$('#order_today').append('<td>今日：'+item.order_today+' 元</td>');

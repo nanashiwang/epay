@@ -6,7 +6,10 @@ function channels_reply($data) { echo json_encode($data,JSON_UNESCAPED_UNICODE|J
 if ($islogin2!=1) { http_response_code(401); channels_reply(['code'=>-3,'msg'=>'请先登录']); }
 $uid=(int)$userrow['uid']; $svc=new \lib\MerchantChannel($DB); $act=$_GET['act']??'list';
 try {
-    if (!\lib\MerchantChannel::installed()) throw new InvalidArgumentException('商户自助通道尚未开通，请联系管理员完成初始化');
+    $installed=\lib\MerchantChannel::installed();
+    if (!$installed && ($act!=='list' || empty($conf['bepusdt_parent']) || !\lib\BepusdtPlatform::freeQuota($DB))) {
+        throw new InvalidArgumentException('商户自助通道尚未开通，请联系管理员完成初始化');
+    }
     if (!is_string($act)) throw new InvalidArgumentException('请求不正确');
     if (!in_array($act,['list','records'],true)) {
         if ($_SERVER['REQUEST_METHOD']!=='POST' || !is_string($_POST['csrf']??null) || empty($_SESSION['channels_csrf']) || !hash_equals($_SESSION['channels_csrf'],$_POST['csrf'])) { http_response_code(403); throw new InvalidArgumentException('页面验证已过期，请刷新重试'); }
@@ -17,8 +20,13 @@ try {
     switch ($act) {
         case 'list':
             [$u,$g,$policy]=\lib\MerchantSubscription::current($DB,$uid);
-            $types=$DB->getAll('SELECT T.id,T.name,T.showname FROM pre_type T WHERE T.status=1 AND EXISTS (SELECT 1 FROM pre_merchant_channel_template M WHERE M.type=T.id) ORDER BY T.id');
-            channels_reply(['code'=>0,'data'=>$svc->listing($uid),'catalog'=>\lib\MerchantChannelCatalog::all(),'types'=>$types,'subscription'=>['name'=>$g['name']??'默认套餐','endtime'=>$u['endtime'],'active'=>$policy['active'] && $policy['self_service'],'limit'=>$policy['limit'],'used'=>\lib\MerchantChannel::count($DB,$uid)],'special'=>['collection'=>!empty($conf['collection_parent']),'bepusdt'=>!empty($conf['bepusdt_parent'])]]);
+            $types=$installed?$DB->getAll('SELECT T.id,T.name,T.showname FROM pre_type T WHERE T.status=1 AND EXISTS (SELECT 1 FROM pre_merchant_channel_template M WHERE M.type=T.id) ORDER BY T.id'):[];
+            $reason=\lib\BepusdtAccount::ineligibleReason($u);
+            channels_reply(['code'=>0,'data'=>$installed?$svc->listing($uid):[],'catalog'=>$installed?\lib\MerchantChannelCatalog::all():[],'types'=>$types,
+                'subscription'=>['name'=>$g['name']??'默认套餐','endtime'=>$u['endtime'],'active'=>$installed && $policy['active'] && $policy['self_service'],
+                    'limit'=>$policy['limit'],'used'=>\lib\MerchantChannel::count($DB,$uid)],
+                'special'=>['collection'=>!empty($conf['collection_parent']),'bepusdt'=>!empty($conf['bepusdt_parent']),
+                    'bepusdt_free'=>\lib\BepusdtPlatform::freeQuota($DB),'bepusdt_eligible'=>$reason==='','bepusdt_ineligible_reason'=>$reason]]);
         case 'save':
             if (!is_array($_POST['config']??null)) throw new InvalidArgumentException('请填写支付配置');
             $id=$svc->save($uid,$_POST); channels_reply(['code'=>0,'id'=>$id,'msg'=>'配置已加密保存，请测试到账后启用']);

@@ -27,6 +27,12 @@ function curl_exec($ch) {
             $body=BepusdtClient::verify($params,$state['key'])?'ok':'fail';
         } elseif ($path==='/api/v1/order/create-transaction') {
             if (!BepusdtClient::verify($params,$state['key']) || empty($params['address'])) throw new \LogicException('Expected signed, address-bound create');
+            // Hold this one synthetic upstream reply while another PHP process attempts rotation.
+            if ($gate=getenv('EPAY_TEST_CREATE_GATE')) {
+                $db=$GLOBALS['DB'];
+                if ((int)$db->getColumn('SELECT GET_LOCK(:gate,10)',[':gate'=>$gate])!==1) throw new \LogicException('Test checkout synchronization timed out');
+                $db->getColumn('SELECT RELEASE_LOCK(:gate)',[':gate'=>$gate]);
+            }
             $data=['order_id'=>$params['order_id'],'trade_id'=>'be-'.$params['order_id'],'fiat'=>'CNY','trade_type'=>$params['trade_type'],'amount'=>$params['amount'],'status'=>1,
                 'token'=>$state['reply_address']??BepusdtNetwork::receiptAddress($params['trade_type'],$params['address']),'actual_amount'=>'0.14','expiration_time'=>1200,
                 'payment_url'=>'https://'.$parts['host'].'/pay/'.$params['order_id']];

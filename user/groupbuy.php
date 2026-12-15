@@ -33,7 +33,8 @@ function display_info($info){
 				$v['rate'] = $DB->getColumn("SELECT rate FROM pre_channel WHERE id=:id", [':id'=>$v['channel']]);
 			}
 		}
-		$result .= '<label><img src="/assets/icon/'.$paytypes[$k].'.ico" width="18px" title="'.$v['channel'].'">&nbsp;'.$paytype[$k].'('.round(100-$v['rate'],2).'%)</label>&nbsp;&nbsp;';
+		$iconHtml = (!empty($paytypes[$k]) && is_file(ROOT.'assets/icon/'.$paytypes[$k].'.ico')) ? '<img src="/assets/icon/'.$paytypes[$k].'.ico" width="18px" title="'.$v['channel'].'">&nbsp;' : '';
+		$result .= '<label>'.$iconHtml.$paytype[$k].'('.round(100-$v['rate'],2).'%)</label>&nbsp;&nbsp;';
 	}
 	return substr($result,0,-1);
 }
@@ -59,6 +60,23 @@ $mygroup = $DB->getRow("SELECT * FROM pre_group WHERE gid='{$userrow['gid']}'");
 $mygroupname = $mygroup['name'] ? $mygroup['name'] : '默认用户组';
 $gexpire = $userrow['endtime'] ? date("Y-m-d H:i:s", strtotime($userrow['endtime'])) : '永久';
 if($purchaseOpen && $userrow['endtime'] && $mygroup['isbuy']==1) $gexpire.=' [<a href="javascript:buy('.$userrow['gid'].',1)">续期</a>]';
+
+$bepFreeQuota = (!empty($conf['bepusdt_parent']) && class_exists('\\lib\\BepusdtPlatform') && method_exists('\\lib\\BepusdtPlatform', 'freeQuota'))
+	? \lib\BepusdtPlatform::freeQuota($DB)
+	: 0;
+$bepIneligibleReason = '';
+if (class_exists('\\lib\\BepusdtAccount') && method_exists('\\lib\\BepusdtAccount', 'ineligibleReason')) {
+	$bepIneligibleReason = \lib\BepusdtAccount::ineligibleReason($userrow);
+} elseif ((int)($userrow['status'] ?? 0) !== 1) {
+	$bepIneligibleReason = '商户已停用，暂不能操作收款账号';
+} elseif ((int)($userrow['pay'] ?? 0) === 2) {
+	$bepIneligibleReason = '收款权限待审核';
+} elseif ((int)($userrow['pay'] ?? 0) !== 1) {
+	$bepIneligibleReason = '商户尚未开通收款权限';
+} elseif (!empty($conf['cert_force']) && empty($userrow['cert'])) {
+	$bepIneligibleReason = '请先完成强制实名认证';
+}
+$bepQualifyHref = (!empty($conf['cert_force']) && empty($userrow['cert'])) ? 'certificate.php' : 'userinfo.php';
 ?>
  <div id="content" class="app-content" role="main">
     <div class="app-content-body ">
@@ -67,7 +85,14 @@ if($purchaseOpen && $userrow['endtime'] && $mygroup['isbuy']==1) $gexpire.=' [<a
   <h1 class="m-n font-thin h3">我的套餐</h1>
 </div>
 <div class="wrapper-md control">
-<?php $planNotice=\lib\MerchantSubscription::policy($mygroup?:[])['enabled']?\lib\MerchantOperations::reminder($userrow):null; if ($planNotice) echo '<div class="alert alert-warning">'.htmlspecialchars($planNotice['text'],ENT_QUOTES,'UTF-8').'</div>'; ?>
+<?php $planNotice=\lib\MerchantSubscription::policy($mygroup?:[])['enabled']?\lib\MerchantOperations::reminder($userrow):null; if ($planNotice) echo '<div class="alert alert-warning">'.htmlspecialchars($planNotice['text'].($bepFreeQuota>0 && $bepIneligibleReason===''?' USDT / USDC 仍可按站点免费名额正常使用。':''),ENT_QUOTES,'UTF-8').'</div>'; ?>
+<?php if ($bepFreeQuota > 0) {
+	if ($bepIneligibleReason === '') {
+		echo '<div class="alert alert-success"><b>USDT / USDC 稳定币免费直收已开启：</b>当前无需购买付费套餐即可免费使用 <b>'.(int)$bepFreeQuota.'</b> 个稳定币收款账号（平台托管仅填本人钱包与自有 BEpusdt 网关共用），不占用支付宝、微信等付费通道名额；已开通更高额度套餐的既有权益完整保留。 <a href="bepusdt.php" class="alert-link">前往配置 USDT / USDC 收款 →</a></div>';
+	} else {
+		echo '<div class="alert alert-warning"><b>USDT / USDC 稳定币免费名额说明：</b>站点为合格商户提供 <b>'.(int)$bepFreeQuota.'</b> 个稳定币免费账号名额（无需购买套餐），当前账号暂不可配置：'.htmlspecialchars($bepIneligibleReason, ENT_QUOTES, 'UTF-8').'。 <a href="'.$bepQualifyHref.'" class="alert-link">前往核对账户资格 →</a></div>';
+	}
+} ?>
 <?php if ($purchaseError) echo '<div class="alert alert-info">'.htmlspecialchars($purchaseError,ENT_QUOTES,'UTF-8').'</div>'; ?>
 <?php if(isset($msg)){?>
 <div class="alert alert-info">
@@ -105,7 +130,7 @@ if($purchaseOpen && $userrow['endtime'] && $mygroup['isbuy']==1) $gexpire.=' [<a
 		</div>
 		<?php if (\lib\MerchantOperations::table($DB,'subscription_purchase')) {
     $entitlement=\lib\MerchantSubscription::policy($mygroup?:[]);
-    ?><div class="list-group-item"><b>商户自助收款：</b><?php echo $entitlement['enabled'] && $userrow['endtime'] && strtotime($userrow['endtime'])>time()?'有效，最多 '.$entitlement['limit'].' 个账号':'未开通或已到期'; ?>。按自然月预付续期，月末按目标月份最后一天计算，不自动扣款。<a href="<?php echo !empty($conf['merchant_channels'])?'channels.php':'bepusdt.php'; ?>">管理支付通道</a></div>
+    ?><div class="list-group-item"><b>商户自助收款：</b><?php echo $entitlement['enabled'] && $userrow['endtime'] && strtotime($userrow['endtime'])>time()?('有效，最多 '.$entitlement['limit'].($bepFreeQuota>0?' 个付费自助账号':' 个自助账号').($bepIneligibleReason!==''?'（当前暂不可收款：'.htmlspecialchars($bepIneligibleReason,ENT_QUOTES,'UTF-8').'）':'')):(($bepFreeQuota>0?'付费套餐未开通或已到期':'未开通或已到期').($bepFreeQuota===0 && $bepIneligibleReason!==''?'（当前暂不可收款：'.htmlspecialchars($bepIneligibleReason,ENT_QUOTES,'UTF-8').'）':'')); ?><?php if ($bepFreeQuota>0) { echo $bepIneligibleReason===''?'；另享 '.(int)$bepFreeQuota.' 个 USDT / USDC 独立免费账号名额（不占付费套餐名额，<a href="bepusdt.php">管理稳定币收款</a>）':'；站点稳定币免费名额 '.(int)$bepFreeQuota.' 个（当前暂不可用：'.htmlspecialchars($bepIneligibleReason,ENT_QUOTES,'UTF-8').'，<a href="'.$bepQualifyHref.'">核对账户资格</a>）'; } ?>。按自然月预付续期，月末按目标月份最后一天计算，不自动扣款。<a href="<?php echo !empty($conf['merchant_channels'])?'channels.php':'bepusdt.php'; ?>">管理支付通道</a></div>
     <details class="list-group-item"><summary>最近 20 笔套餐付款与权益记录</summary><div class="table-responsive"><table class="table"><thead><tr><th>订单 / 时间</th><th>金额 / 月数</th><th>状态</th><th>原到期 / 新到期</th></tr></thead><tbody>
     <?php $auditAvailable=\lib\MerchantOperations::table($DB,'subscription_resolution'); $auditFields=$auditAvailable?',R.reason,R.reference':',NULL reason,NULL reference'; $auditJoin=$auditAvailable?' LEFT JOIN pre_subscription_resolution R ON R.trade_no=P.trade_no':''; $events=$DB->getAll('SELECT P.trade_no,P.created_at,O.money,O.status,O.param,E.months,E.state,E.old_endtime,E.new_endtime'.$auditFields.' FROM pre_subscription_purchase P JOIN pre_order O ON O.trade_no=P.trade_no LEFT JOIN pre_subscription_event E ON E.trade_no=P.trade_no'.$auditJoin.' WHERE P.uid=:uid ORDER BY P.created_at DESC,P.trade_no DESC LIMIT 20',[':uid'=>$uid]);
     foreach ($events?:[] as $event) { ?>

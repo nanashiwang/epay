@@ -78,21 +78,37 @@ final class BepusdtNetwork
         return $parents;
     }
 
-    public static function available($db,array $conf)
+    private static function templates($db,array $parents,?array $groupChannels,bool $lock=false): array
     {
-        $parents=self::parents($conf);
         if (!$parents) return [];
         $ids=implode(',',array_map('intval',array_values($parents)));
-        $rows=$db->getAll("SELECT C.id,C.config,T.name FROM pre_channel C JOIN pre_type T ON T.id=C.type
-            WHERE C.id IN ($ids) AND C.plugin='bepusdt' AND C.mode=1 AND C.status=0 AND T.status=1");
+        $rows=$db->getAll("SELECT C.id,C.type,C.config,C.apptype,C.paymin,C.paymax,C.timestart,C.timestop,T.name FROM pre_channel C JOIN pre_type T ON T.id=C.type
+            WHERE C.id IN ($ids) AND C.plugin='bepusdt' AND C.mode=1 AND C.status=0 AND C.daystatus=0 AND T.status=1".($lock?' FOR SHARE':''));
         $templates=array_column($rows?:[],null,'id');
         $result=[];
         foreach ($parents as $type=>$id) {
             $p=$templates[(int)$id]??null;
-            if ($p && $p['name']===$type && (json_decode($p['config'],true)['bepusdt_managed']??null)===1) {
-                $result[]=['type'=>$type,'name'=>self::label($type),'family'=>self::family($type)];
-            }
+            if (!$p || $p['name']!==$type || (json_decode($p['config'],true)['bepusdt_managed']??null)!==1) continue;
+            if (isset($groupChannels[$p['type']]['channel']) && (int)$groupChannels[$p['type']]['channel']===0) continue;
+            $result[$type]=$p;
         }
         return $result;
+    }
+
+    public static function available($db,array $conf,?array $groupChannels=null): array
+    {
+        $result=[];
+        foreach (self::templates($db,self::parents($conf),$groupChannels) as $type=>$template) {
+            $result[]=['type'=>$type,'name'=>self::label($type),'family'=>self::family($type)];
+        }
+        return $result;
+    }
+
+    public static function requireTemplate($db,array $conf,string $type,int $channel,array $groupChannels,bool $lock=false): array
+    {
+        $parents=array_intersect_key(self::parents($conf),[$type=>true]);
+        $template=self::templates($db,$parents,$groupChannels,$lock)[$type]??null;
+        if (!$template || (int)$template['id']!==$channel) throw new \InvalidArgumentException('该币种网络的支付方式或商户直收模板已关闭，请联系管理员');
+        return $template;
     }
 }

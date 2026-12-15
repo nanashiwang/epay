@@ -5,6 +5,7 @@
   if (!root) return;
   const $ = id => document.getElementById(id);
   const form = $('bp-form');
+  const quotaForm = $('bp-quota-form');
 
   const KNOWN_NETWORKS = [
     { type: 'usdt.trc20', name: 'USDT / TRON (TRC20)', family: 'tron' },
@@ -29,6 +30,8 @@
 
   const ACTION_LABELS = {
     save: '保存配置',
+    save_quota: '保存免费名额',
+    '保存免费名额': '保存免费名额',
     probe: '接口探测通过',
     probe_ok: '接口探测通过',
     probe_fail: '接口探测失败',
@@ -38,7 +41,9 @@
   };
 
   let state = null;
+  let initialized = false;
   let baseline = { endpoint: '', networks: '' };
+  let quotaBaseline = '0';
   let busy = false;
 
   const node = (tag, text, cls) => {
@@ -71,11 +76,17 @@
   }
 
   function isDirty() {
-    if (!state || state.migrated === false) return false;
+    if (!initialized || !state || state.migrated === false) return false;
     const endpoint = $('bp-endpoint').value.trim();
     const token = $('bp-token').value;
     const nets = [...selectedNetworks()].sort().join(',');
     return endpoint !== baseline.endpoint || token !== '' || nets !== baseline.networks;
+  }
+
+  function isQuotaDirty() {
+    if (!initialized || !state || state.migrated === false || !quotaForm) return false;
+    const input = $('bp-free-accounts');
+    return Boolean(input && input.value.trim() !== quotaBaseline);
   }
 
   function availableTemplateSet(data) {
@@ -123,29 +134,67 @@
       if (statusTag) {
         if (isAvail) {
           statusTag.className = 'bp-tag bp-tag--ok';
-          statusTag.textContent = '模板可用';
+          statusTag.textContent = '直收模板可用';
         } else if (input.checked) {
           statusTag.className = 'bp-tag bp-tag--warn';
-          statusTag.textContent = '已勾选 · 模板停用';
+          statusTag.textContent = '已勾选 · 直收模板不可用';
         } else {
           statusTag.className = 'bp-tag';
-          statusTag.textContent = '模板未启用';
+          statusTag.textContent = '直收模板不可用';
         }
       }
     }
+    updateNetworkSummary();
+  }
+
+  function updateNetworkSummary() {
+    const avail = availableTemplateSet(state);
+    const inputs = Array.from($('bp-networks-grid').querySelectorAll('input[name="bp_network"]'));
+    const catalogLen = inputs.length || KNOWN_NETWORKS.length;
+    const formUnavailable = inputs.filter(el => el.checked && !avail.has(el.value)).length;
+    const savedNetworks = Array.isArray(state?.networks) ? state.networks : [];
+    const readySaved = savedNetworks.filter(t => avail.has(t)).length;
+    const isServing = Boolean(state && state.migrated !== false && state.configured && state.verified_at && state.enabled);
+    const actualOpenCount = isServing ? readySaved : 0;
+
+    let summary = `系统直收模板可用 ${avail.size} / ${catalogLen} 个；已配置 ${savedNetworks.length} 个，当前实际向商户开放 ${actualOpenCount} 个。`;
+    if (formUnavailable > 0) {
+      summary += ` 注意：当前勾选含 ${formUnavailable} 个直收模板不可用项（请勿在支付通道页手动开启应保持停用的模板通道），该项不会向商户开放。`;
+    } else {
+      summary += ' 仅在保存配置、探测通过并启用托管后，已配置且直收模板可用的网络才会实际向商户开放。';
+    }
+    $('bp-network-summary').textContent = summary;
   }
 
   function syncButtons() {
-    const migrated = state ? state.migrated !== false : false;
+    const migrated = initialized && state ? state.migrated !== false : false;
     const dirty = isDirty();
+    const quotaDirty = isQuotaDirty();
     $('bp-dirty-notice').hidden = !dirty;
+    if ($('bp-quota-dirty-notice')) $('bp-quota-dirty-notice').hidden = !quotaDirty;
+
+    if (quotaForm) {
+      for (const el of quotaForm.querySelectorAll('input, button')) {
+        el.disabled = busy || !migrated;
+      }
+      const quotaSaveBtn = $('bp-quota-save');
+      if (quotaSaveBtn) {
+        quotaSaveBtn.title = !initialized
+          ? '正在初始化或读取失败，请等待加载或点击“刷新”重试'
+          : (!migrated ? '请先执行数据库迁移' : '');
+      }
+    }
 
     for (const el of form.querySelectorAll('input')) {
       el.disabled = busy || !migrated;
     }
     $('bp-select-available').disabled = busy || !migrated;
     $('bp-clear-networks').disabled = busy || !migrated;
-    $('bp-save').disabled = busy || !migrated;
+    const saveBtn = $('bp-save');
+    saveBtn.disabled = busy || !migrated;
+    saveBtn.title = !initialized
+      ? '正在初始化或读取失败，请等待加载或点击“刷新”重试'
+      : (!migrated ? '请先执行数据库迁移' : '');
     $('bp-refresh').disabled = busy;
 
     const avail = availableTemplateSet(state);
@@ -153,7 +202,10 @@
     const activeIntersection = savedNetworks.filter(type => avail.has(type));
 
     const probeBtn = $('bp-probe');
-    if (!migrated) {
+    if (!initialized) {
+      probeBtn.disabled = true;
+      probeBtn.title = '请等待配置初始化完成';
+    } else if (!migrated) {
       probeBtn.disabled = true;
       probeBtn.title = '请先执行数据库迁移';
     } else if (!state?.configured) {
@@ -166,11 +218,12 @@
 
     const enableBtn = $('bp-enable');
     let enableReason = '';
-    if (!migrated) enableReason = '请先执行数据库迁移';
+    if (!initialized) enableReason = '请等待配置初始化完成';
+    else if (!migrated) enableReason = '请先执行数据库迁移';
     else if (state?.enabled) enableReason = '平台托管当前已处于启用状态';
     else if (!state?.configured) enableReason = '请先保存平台网关地址与 API Token';
     else if (!state?.verified_at) enableReason = '请先点击“探测接口”并通过签名回显探测';
-    else if (activeIntersection.length === 0) enableReason = '已保存的开放网络与当前可用收款模板交集为空，请勾选至少 1 个可用模板网络并保存';
+    else if (activeIntersection.length === 0) enableReason = '已配置的开放网络与当前可用直收模板交集为空，请勾选至少 1 个直收模板可用的网络并保存';
 
     if (enableReason) {
       enableBtn.disabled = true;
@@ -219,9 +272,6 @@
       grid.append(label);
     }
 
-    const inactiveChecked = Array.from(checkedSet).filter(t => !avail.has(t)).length;
-    $('bp-network-summary').textContent = `当前系统可用收款模板 ${avail.size} / ${catalog.length} 个` +
-      (inactiveChecked > 0 ? `；注意：有 ${inactiveChecked} 个已勾选网络的收款模板处于停用状态，不会对商户生效。` : '。仅已勾选且模板可用的网络会向商户开放托管。');
     syncCardVisuals();
   }
 
@@ -261,15 +311,45 @@
     wrap.append(table);
   }
 
-  function renderState(data) {
+  function renderState(data, opts = {}) {
     state = data || {};
+    initialized = true;
+    const fallbackNotice = $('bp-fallback-notice');
+    if (fallbackNotice) fallbackNotice.hidden = true;
     const migrated = state.migrated !== false;
     $('bp-migration-notice').hidden = migrated;
 
+    const freeAccounts = migrated ? Math.max(0, Math.min(20, Number(state.free_accounts) || 0)) : 0;
+    const quotaBadge = $('bp-quota-badge');
+    if (quotaBadge) {
+      if (!migrated) {
+        quotaBadge.className = 'bp-badge bp-badge--danger';
+        quotaBadge.textContent = '待迁移';
+        $('bp-stat-quota').textContent = '按原套餐（0 个）';
+        $('bp-stat-quota-note').textContent = '完成数据库迁移后可配置免费名额';
+      } else if (freeAccounts > 0) {
+        quotaBadge.className = 'bp-badge bp-badge--enabled';
+        quotaBadge.textContent = '已开启';
+        $('bp-stat-quota').textContent = `免费名额 ${freeAccounts} 个`;
+        $('bp-stat-quota-note').textContent = `合格商户托管与自有网关共用 ${freeAccounts} 个免费账号`;
+      } else {
+        quotaBadge.className = 'bp-badge bp-badge--unconfigured';
+        quotaBadge.textContent = '按原套餐';
+        $('bp-stat-quota').textContent = '按原套餐（0 个）';
+        $('bp-stat-quota-note').textContent = '未开启免费名额，沿用用户组套餐限额';
+      }
+    }
+
     const avail = availableTemplateSet(state);
     const savedNetworks = Array.isArray(state.networks) ? state.networks : [];
-    const activeOpen = savedNetworks.filter(type => avail.has(type));
-    const inactiveOpen = savedNetworks.length - activeOpen.length;
+    const configuredCount = savedNetworks.length;
+    const readyNetworks = savedNetworks.filter(type => avail.has(type));
+    const readyCount = readyNetworks.length;
+    const unavailableCount = configuredCount - readyCount;
+    const isServing = Boolean(migrated && state.configured && state.verified_at && state.enabled);
+    const actualOpenCount = isServing ? readyCount : 0;
+    const latestAction = Array.isArray(state.audit) && state.audit.length ? state.audit[0].action : '';
+    const wasDisabled = latestAction === '停用托管' || latestAction === 'disable';
 
     const badge = $('bp-status-badge');
     if (!migrated) {
@@ -277,20 +357,20 @@
       badge.textContent = '待迁移';
       $('bp-stat-status').textContent = '未完成数据库迁移';
       $('bp-stat-status-note').textContent = '请先执行 bepusdt-setup.php --apply';
-    } else if (state.enabled) {
+    } else if (isServing) {
       badge.className = 'bp-badge bp-badge--enabled';
       badge.textContent = '已启用';
       $('bp-stat-status').textContent = '平台托管运行中';
-      $('bp-stat-status-note').textContent = activeOpen.length
-        ? `正在向商户开放 ${activeOpen.length} 种稳定币网络`
-        : '注意：当前无可用开放模板网络，商户托管不可用';
+      $('bp-stat-status-note').textContent = actualOpenCount
+        ? `正在向商户开放 ${actualOpenCount} 种稳定币网络`
+        : '注意：当前无可用直收模板网络，实际向商户开放 0 个';
     } else if (state.configured) {
       badge.className = 'bp-badge bp-badge--paused';
       badge.textContent = '已暂停';
-      $('bp-stat-status').textContent = '已配置 · 托管暂停';
+      $('bp-stat-status').textContent = wasDisabled ? '托管已停用' : '已配置 · 托管暂停';
       $('bp-stat-status-note').textContent = state.verified_at
-        ? '探测已通过，确认开放网络后可启用托管'
-        : '需完成接口签名回显探测通过后才能启用';
+        ? (readyCount > 0 ? '探测已通过，当前向商户开放 0 个，点击“启用托管”后生效' : '探测已通过，请先勾选并保存至少 1 个直收模板可用的网络')
+        : '当前向商户开放 0 个，需探测接口通过并启用后生效';
     } else {
       badge.className = 'bp-badge bp-badge--unconfigured';
       badge.textContent = '未配置';
@@ -298,10 +378,39 @@
       $('bp-stat-status-note').textContent = '商户当前仍可使用自有 BEpusdt 网关';
     }
 
-    $('bp-stat-networks').textContent = `${activeOpen.length} 个生效网络`;
-    $('bp-stat-networks-note').textContent = inactiveOpen > 0
-      ? `已勾选 ${savedNetworks.length} 个（含 ${inactiveOpen} 个模板停用）`
-      : `系统可用模板 ${avail.size} 个 · 已勾选 ${savedNetworks.length} 个`;
+    $('bp-stat-networks').textContent = `实际开放 ${actualOpenCount} / 已配置 ${configuredCount}`;
+    if (!migrated) {
+      $('bp-stat-networks-note').textContent = '请先完成数据库迁移（bepusdt-setup.php --apply）';
+    } else if (!state.configured) {
+      $('bp-stat-networks-note').textContent = `尚未保存网关配置（系统可用直收模板 ${avail.size} 个）`;
+    } else if (isServing) {
+      if (actualOpenCount > 0 && unavailableCount > 0) {
+        $('bp-stat-networks-note').textContent = `托管已启用：已向商户开放 ${actualOpenCount} 个（另有 ${unavailableCount} 个直收模板不可用，未开放）`;
+      } else if (actualOpenCount > 0) {
+        $('bp-stat-networks-note').textContent = `托管已启用：当前实际向商户开放 ${actualOpenCount} 个网络`;
+      } else {
+        $('bp-stat-networks-note').textContent = `注意：已配置 ${configuredCount} 个但直收模板均不可用，实际向商户开放 0 个`;
+      }
+    } else if (!state.verified_at) {
+      const tplDetail = configuredCount === 0
+        ? '尚未勾选开放网络'
+        : (unavailableCount > 0
+          ? `${readyCount} 个直收模板可用，${unavailableCount} 个直收模板不可用`
+          : `${readyCount} 个直收模板可用`);
+      $('bp-stat-networks-note').textContent = state.last_error
+        ? `探测未通过，实际向商户开放 0 个（${tplDetail}）`
+        : `已保存待探测启用，实际向商户开放 0 个（${tplDetail}）`;
+    } else if (readyCount === 0) {
+      $('bp-stat-networks-note').textContent = unavailableCount > 0
+        ? `已探测但直收模板不可用（${unavailableCount} 个），实际向商户开放 0 个`
+        : '探测已通过但未配置开放网络，实际向商户开放 0 个';
+    } else if (wasDisabled) {
+      $('bp-stat-networks-note').textContent = `托管已停用，实际向商户开放 0 个（重新启用后将开放 ${readyCount} 个` +
+        (unavailableCount > 0 ? `，另有 ${unavailableCount} 个直收模板不可用` : '') + '）';
+    } else {
+      $('bp-stat-networks-note').textContent = `探测已通过但未启用，实际向商户开放 0 个（启用后将开放 ${readyCount} 个` +
+        (unavailableCount > 0 ? `，另有 ${unavailableCount} 个直收模板不可用` : '') + '）';
+    }
 
     $('bp-stat-verified').textContent = state.verified_at || '未探测';
     $('bp-stat-revision').textContent = `配置版本 v${state.revision ?? 1}` + (state.has_token ? ' · Token 已加密保存' : ' · 未保存 Token');
@@ -309,9 +418,12 @@
     $('bp-stat-updated').textContent = state.updated_at || '尚无更新';
     $('bp-stat-error').textContent = state.last_error ? `最近异常：${state.last_error}` : '最近无探测或运行异常';
 
-    $('bp-endpoint').value = state.endpoint || '';
+    quotaBaseline = String(freeAccounts);
+    if ($('bp-free-accounts') && !opts.preserveQuotaForm) {
+      $('bp-free-accounts').value = quotaBaseline;
+    }
+
     const tokenInput = $('bp-token');
-    tokenInput.value = '';
     if (state.has_token) {
       tokenInput.required = false;
       tokenInput.placeholder = '已加密保存，留空保留原 Token';
@@ -322,17 +434,23 @@
       $('bp-token-hint').textContent = '首次配置必填 8–256 位可见 ASCII 字符；保存成功后立即清空密码框，绝不回显。';
     }
 
-    renderNetworks(state);
-    renderAudit(state.audit);
-
     baseline = {
       endpoint: (state.endpoint || '').trim(),
       networks: [...savedNetworks].sort().join(','),
     };
+
+    if (!opts.preserveGatewayForm) {
+      $('bp-endpoint').value = state.endpoint || '';
+      tokenInput.value = '';
+      renderNetworks(state);
+    } else {
+      syncCardVisuals();
+    }
+    renderAudit(state.audit);
     syncButtons();
   }
 
-  async function api(act, fields) {
+  async function api(act, fields, renderOpts = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     try {
@@ -346,7 +464,7 @@
       const response = await fetch('bepusdt_platform_api.php?' + new URLSearchParams({ act }), options);
       const result = await response.json();
       if (result && result.data && typeof result.data === 'object') {
-        renderState(result.data);
+        renderState(result.data, renderOpts);
       }
       if (!result || result.code !== 0) {
         const err = new Error(result?.msg || '请求失败，请稍后重试');
@@ -392,6 +510,40 @@
 
   $('bp-endpoint').addEventListener('input', syncButtons);
   $('bp-token').addEventListener('input', syncButtons);
+  if ($('bp-free-accounts')) {
+    $('bp-free-accounts').addEventListener('input', syncButtons);
+  }
+  if ($('bp-quota-preset-12')) {
+    $('bp-quota-preset-12').addEventListener('click', () => {
+      if (!initialized || !state || state.migrated === false) return;
+      $('bp-free-accounts').value = '12';
+      syncButtons();
+    });
+  }
+  if ($('bp-quota-preset-0')) {
+    $('bp-quota-preset-0').addEventListener('click', () => {
+      if (!initialized || !state || state.migrated === false) return;
+      $('bp-free-accounts').value = '0';
+      syncButtons();
+    });
+  }
+  if (quotaForm) {
+    quotaForm.addEventListener('submit', e => {
+      e.preventDefault();
+      if (!initialized || !state || state.migrated === false) return;
+      const preserveGateway = isDirty();
+      runTask(async () => {
+        showMessage('');
+        try {
+          const rawQuota = $('bp-free-accounts').value.trim();
+          const result = await api('save_quota', { free_accounts: rawQuota }, { preserveGatewayForm: preserveGateway });
+          showMessage(result.msg || '站点免费名额已保存', 'ok');
+        } catch (err) {
+          showMessage(err.message, 'danger');
+        }
+      });
+    });
+  }
 
   $('bp-select-available').addEventListener('click', () => {
     const avail = availableTemplateSet(state);
@@ -412,6 +564,8 @@
 
   form.addEventListener('submit', e => {
     e.preventDefault();
+    if (!initialized || !state || state.migrated === false) return;
+    const preserveQuota = isQuotaDirty();
     runTask(async () => {
       showMessage('');
       showCredentialNotice('');
@@ -421,7 +575,7 @@
           token: $('bp-token').value,
           networks: selectedNetworks().join(','),
         };
-        const result = await api('save', payload);
+        const result = await api('save', payload, { preserveQuotaForm: preserveQuota });
         $('bp-token').value = '';
         if (result.credentials_changed === true) {
           showCredentialNotice('网关地址或 API Token 已更新：系统已自动清除探测状态并暂停平台托管。请立即点击下方「探测接口」，验证通过后再点击「启用托管」。');
@@ -441,15 +595,16 @@
       showMessage('检测到未保存的表单更改，请先点击「保存配置」后再探测接口。', 'warn');
       return;
     }
+    const preserveQuota = isQuotaDirty();
     runTask(async () => {
       showMessage('');
       try {
-        const result = await api('probe', {});
+        const result = await api('probe', {}, { preserveQuotaForm: preserveQuota });
         showCredentialNotice('');
         showMessage(result.msg || '平台网关接口探测通过', 'ok');
       } catch (err) {
         if (!err.hasData) {
-          try { await api('get'); } catch (_) {}
+          try { await api('get', null, { preserveQuotaForm: preserveQuota }); } catch (_) {}
         }
         showMessage(err.message, 'danger');
       }
@@ -461,10 +616,11 @@
       showMessage('检测到未保存的表单更改，请先点击「保存配置」后再启用托管。', 'warn');
       return;
     }
+    const preserveQuota = isQuotaDirty();
     runTask(async () => {
       showMessage('');
       try {
-        const result = await api('enable', {});
+        const result = await api('enable', {}, { preserveQuotaForm: preserveQuota });
         showCredentialNotice('');
         showMessage(result.msg || 'BEpusdt 平台托管已启用', 'ok');
       } catch (err) {
@@ -477,10 +633,11 @@
     if (!window.confirm('确认停用 BEpusdt 平台托管？停用后商户托管账号将立即停止创建新订单（绝不降级或切钱包），已创建的在途订单仍按原快照正常处理回调。')) {
       return;
     }
+    const preserveQuota = isQuotaDirty();
     runTask(async () => {
       showMessage('');
       try {
-        const result = await api('disable', {});
+        const result = await api('disable', {}, { preserveQuotaForm: preserveQuota });
         showMessage(result.msg || 'BEpusdt 平台托管已停用', 'warn');
       } catch (err) {
         showMessage(err.message, 'danger');

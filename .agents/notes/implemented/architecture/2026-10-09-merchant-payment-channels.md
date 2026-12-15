@@ -50,3 +50,5 @@ Status: implemented
 运营补充见[包月商户运营与部署闭环](../feature/2026-10-09-merchant-operations.md)：部分重叠，扩展历史返现排除、异常套餐审计、提醒与持久化部署，保留本篇支付与租户隔离规则。
 
 [开通指南](../feature/2026-10-09-merchant-onboarding.md)展示现有测试与路由证据，不改变通道授权。
+
+共享账号数仅计入超出免费范围的稳定币账号，保存与启用分别计算。[站点免费名额](../feature/2026-12-15-bepusdt-free-quota.md)

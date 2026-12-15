@@ -41,9 +41,45 @@
   function loadError(e){message(e.message);active=false;$('mc-add').disabled=true;if(!loaded){$('mc-plan').textContent='套餐读取失败，请重试。';$('mc-accounts').replaceChildren(button('重新加载',()=>accounts().catch(loadError)));}}
   async function accounts(){
     const r=await api('list'),plan=r.subscription;active=plan.active;loaded=true;catalog=r.catalog;types=r.types;
-    $('mc-plan').textContent=`${plan.name} · ${active?'使用中':'未开通或已到期'} · 有效期 ${plan.endtime||'未开通'} · 自助账号合计 ${plan.used} / ${plan.limit}。`+(active?'支付宝收款码和 USDT / USDC 账号也计入总数。':'可查看历史、停用或归档，请前往“我的套餐”开通或续期。');
+    const special=r.special||{};
+    const bepFree=special.bepusdt?Math.max(0,Number(special.bepusdt_free)||0):0;
+    const bepEligible=special.bepusdt_eligible!==false;
+    const bepReason=typeof special.bepusdt_ineligible_reason==='string'?special.bepusdt_ineligible_reason.trim():'';
+    const qualifyHref=bepReason.includes('实名')?'certificate.php':'userinfo.php';
+    const freeBanner=$('mc-bepusdt-free');
+    if(bepFree>0){
+      $('mc-plan').textContent=`${plan.name} · ${active?'使用中':'付费自助套餐未开通或已到期'} · 有效期 ${plan.endtime||'未开通'} · 付费自助账号合计 ${plan.used} / ${plan.limit}。`+
+        (active
+          ? (bepEligible
+            ? `支付宝收款码计入总数；USDT / USDC 享有 ${bepFree} 个独立免费名额（不占用本页付费套餐名额，仅超出免费名额的部分计入总数）。`
+            : `支付宝收款码计入总数；站点 USDT / USDC 免费名额 ${bepFree} 个当前暂不可用（${bepReason||'请先完成商户审核与实名要求'}）。`)
+          : `支付宝、微信、QQ、易支付通道需前往“我的套餐”开通或续期；${bepEligible?`USDT / USDC 已开放 ${bepFree} 个独立免费名额，无需购买套餐即可前往「USDT / USDC」配置使用。`:`USDT / USDC 开放 ${bepFree} 个免费名额（当前暂不可用：${bepReason||'请先完成商户审核与实名要求'}）。`}`);
+      if(freeBanner){
+        freeBanner.replaceChildren();
+        if(bepEligible){
+          freeBanner.className='collection-notice good';
+          freeBanner.append(document.createTextNode(`USDT / USDC 稳定币免费直收已开启：每个合格商户享有 ${bepFree} 个免费账号名额（平台托管与自有网关共用），不占用本页付费套餐名额，无需购买套餐即可使用。 `));
+          const link=node('a','前往配置 USDT / USDC →');
+          link.href='bepusdt.php';
+          freeBanner.append(link);
+        }else{
+          freeBanner.className='collection-notice warn';
+          freeBanner.append(document.createTextNode(`站点已为合格商户提供 ${bepFree} 个 USDT / USDC 免费账号名额（无需购买套餐），当前账号暂不可配置：${bepReason||'请先完成商户审核或实名认证'}。 `));
+          const link=node('a','核对账户资格 →');
+          link.href=qualifyHref;
+          freeBanner.append(link);
+        }
+        freeBanner.hidden=false;
+      }
+    }else{
+      if(freeBanner){freeBanner.replaceChildren();freeBanner.hidden=true;}
+      $('mc-plan').textContent=`${plan.name} · ${active?'使用中':'未开通或已到期'} · 有效期 ${plan.endtime||'未开通'} · 自助账号合计 ${plan.used} / ${plan.limit}。`+
+        (active
+          ? (bepEligible ? '支付宝收款码和 USDT / USDC 账号也计入总数。' : `支付宝收款码和 USDT / USDC 账号也计入总数（当前账号「${bepReason||'待完成收款资格核对'}」，请先核对账户资格）。`)
+          : (bepEligible ? '可查看历史、停用或归档，请前往“我的套餐”开通或续期。' : `当前账号「${bepReason||'待完成收款资格审核或实名要求'}」，请先核对账户资格；仍可查看历史、停用或归档。`));
+    }
     $('mc-add').disabled=!active||plan.used>=plan.limit;$('mc-add').title=plan.used>=plan.limit?'账号总数已满，请归档闲置账号':'';$('mc-accounts').replaceChildren();
-    if(!r.data.length)$('mc-accounts').append(node('p',active?'还没有通道。添加自己的支付宝、微信、QQ 或易支付账号，完成测试后即可收款。':'还没有通道。开通商户自助套餐后，即可配置自己的支付账号。','collection-empty'));
+    if(!r.data.length)$('mc-accounts').append(node('p',active?'还没有通道。添加自己的支付宝、微信、QQ 或易支付账号，完成测试后即可收款。':(bepFree>0&&bepEligible?`还没有支付宝、微信、QQ 或易支付通道（需开通商户自助套餐后配置）。如需使用 USDT / USDC 稳定币直收，无需购买套餐，可直接点击上方「USDT / USDC」使用 ${bepFree} 个免费名额。`:'还没有通道。开通商户自助套餐后，即可配置自己的支付账号。'),'collection-empty'));
     for(const a of r.data){
       const isDefault=Number(a.default_id)===Number(a.id),card=node('article','','collection-card'),top=node('div','','collection-card-top');
       top.append(node('h2',a.name),node('span',a.tested_at?'已测试到账':'待测试','collection-badge'));card.append(top);

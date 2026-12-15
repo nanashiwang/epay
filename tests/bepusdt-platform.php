@@ -11,8 +11,8 @@ function adminBep($act,$fields=[],$options=[]) {
     return probe(array_replace(['platform_api'=>true,'administrator'=>true,'with_status'=>true,'multichain'=>true,'wire'=>true,
         'method'=>$act==='get'?'GET':'POST','get'=>['act'=>$act],'post'=>$fields+['csrf'=>getenv('EPAY_TEST_PLATFORM_CSRF')]],$options));
 }
-function userBep($act,$fields=[],$uid=1000) {
-    return probe(['uid'=>$uid,'multichain'=>true,'wire'=>true,'method'=>$act==='list'?'GET':'POST','get'=>['act'=>$act],'post'=>$fields+['csrf'=>getenv('EPAY_TEST_MERCHANT_CSRF')]]);
+function userBep($act,$fields=[],$uid=1000,$options=[]) {
+    return probe(['uid'=>$uid,'multichain'=>true,'wire'=>true,'method'=>$act==='list'?'GET':'POST','get'=>['act'=>$act],'post'=>$fields+['csrf'=>getenv('EPAY_TEST_MERCHANT_CSRF')]]+$options);
 }
 function testTrade($id,$amount='1.00') {
     $res=userBep('test',['id'=>(string)$id,'amount'=>$amount]);
@@ -63,7 +63,7 @@ $svc->action(1000,$oldCopy,'archive');
 foreach ([['administrator'=>false,'anonymous'=>true],['administrator'=>false]] as $options) {
     $res=adminBep('get',[],$options); check($res['http']===401 && $res['body']['code']===-3,'admins only');
 }
-foreach (['save','probe','enable','disable'] as $action) {
+foreach (['save','save_quota','probe','enable','disable'] as $action) {
     foreach ([['method'=>'GET'],['post'=>['csrf'=>'invalid']]] as $options) {
         $res=adminBep($action,[],$options); check($res['http']===403 && $res['body']['code']===-1,'method and CSRF '.$action);
     }
@@ -77,6 +77,23 @@ $persist(); register_shutdown_function(static function() use ($stateFile) {if (i
 $settings=['endpoint'=>'https://'.$host.'/','token'=>$token,'networks'=>[$eth,'usdc.base','usdt.trc20','usdt.solana']];
 $initial=adminBep('get')['body']['data'];
 check($initial['migrated'] && !$initial['configured'] && !$initial['enabled'] && count($initial['available_templates'])===12,'initial admin view and templates');
+check($initial['free_accounts']===0,'新站默认按原套餐授权');
+check(adminBep('save_quota',['free_accounts'=>'12'],['administrator'=>false])['http']===401,'仅管理员能保存免费名额');
+foreach ([null,'',-1,'21','1.1','0foo',[],true,false] as $bad) {
+    check(adminBep('save_quota',['free_accounts'=>$bad])['body']['code']===-1,'拒绝非法免费名额');
+}
+$quotaStatus=adminBep('save_quota',['free_accounts'=>'12'])['body']['data'];
+check($quotaStatus['free_accounts']===12 && !$quotaStatus['enabled'] && !$quotaStatus['configured'] && $quotaStatus['revision']===$initial['revision'],'无需托管凭据即可独立开放 12 个名额');
+check($quotaStatus['audit'][0]['action']==='保存免费名额' && $quotaStatus['audit'][0]['actor']==='local-admin' && str_contains($quotaStatus['audit'][0]['detail'],'0 个调整为 12 个'),'管理员调额审计含原值和新值');
+result(spawn(['setup'=>true])); check(Platform::freeQuota($DB)===12,'常规重复迁移保留站点值');
+$DB->exec('ALTER TABLE pre_bepusdt_platform DROP COLUMN free_accounts');
+check(!Platform::migrated($DB) && Platform::freeQuota($DB)===0 && adminBep('save_quota',['free_accounts'=>'12'])['body']['code']===-1,'缺列的旧库只使用原套餐');
+result(spawn(['setup'=>true])); check(Platform::migrated($DB) && Platform::freeQuota($DB)===0,'旧库补列默认为 0');
+result(spawn(['setup'=>true,'free_accounts'=>20]));
+check(Platform::freeQuota($DB)===20 && adminBep('get')['body']['data']['audit'][0]['actor']==='cli:bepusdt-setup','CLI 显式配置 20 并审计');
+reject(fn()=>result(spawn(['setup'=>true,'free_accounts'=>'12.5'])),'非法 CLI 数值中止');
+check(Platform::freeQuota($DB)===20,'非法 CLI 参数保留设置');
+adminBep('save_quota',['free_accounts'=>'0']);
 foreach ([['endpoint'=>'http://'.$host],['endpoint'=>'https://127.0.0.1/'],['endpoint'=>'https://'.$host.':8080/'],['token'=>''],['token'=>'short'],['token'=>str_repeat('x',257)],['networks'=>['usdt.unsupported']]] as $bad) {
     check(adminBep('save',$bad+$settings)['body']['code']===-1,'invalid platform setting rejected');
 }
@@ -166,7 +183,25 @@ try {
     $DB->update('order',['param'=>'{"bepusdt_test":1}'],['trade_no'=>$unversioned]);
     check(cashier($unversioned)['type']==='error','pre-migration unsent test cannot qualify current config');
     $first=testTrade($gatewayId); check($first===testTrade($gatewayId),'reuse unsent same-version test');
-    check(cashier($first)['type']==='jump' && $first===testTrade($gatewayId),'reuse unexpired verified snapshot');
+    $gate='bep-checkout-'.bin2hex(random_bytes(12));
+    check((int)$DB->getColumn('SELECT GET_LOCK(:gate,0)',[':gate'=>$gate])===1,'test holds the synthetic reply');
+    putenv('EPAY_TEST_CREATE_GATE='.$gate);
+    $checkout=spawn(['multichain'=>true,'wire'=>true,'cashier'=>$first]);
+    putenv('EPAY_TEST_CREATE_GATE');
+    try {
+        $deadline=microtime(true)+5;
+        while ($DB->findColumn('bepusdt_order','state',['trade_no'=>$first])!=='creating' && microtime(true)<$deadline) usleep(10000);
+        check($DB->findColumn('bepusdt_order','state',['trade_no'=>$first])==='creating','real checkout committed its reservation before upstream reply');
+        $adminBefore=Platform::row($DB);
+        $rotation=['endpoint'=>'https://'.strtoupper($host).':443','token'=>$newToken]+$settings;
+        $denied=adminBep('save',$rotation)['body'];
+        check($denied['code']===-1 && str_contains($denied['msg'],$first) && Platform::row($DB)===$adminBefore,'concurrent same-instance rotation is rejected atomically during create');
+    } finally {
+        $DB->getColumn('SELECT RELEASE_LOCK(:gate)',[':gate'=>$gate]);
+    }
+    check(json_decode(result($checkout),true)['type']==='jump' && $first===testTrade($gatewayId),'reuse unexpired verified snapshot');
+    check(adminBep('save',$rotation)['body']['code']===-1 && Platform::row($DB)===$adminBefore,'waiting for payment still protects token');
+    check($deliver($first,platformReceipt($first,$newToken))==='fail' && $DB->findColumn('order','status',['trade_no'=>$first])==0,'an upstream that already changed its signing token cannot settle the old order');
     $snapshot=Secrets::decrypt($DB->findColumn('bepusdt_order','config_snapshot',['trade_no'=>$first]),1000);
     check($snapshot['gateway_mode']==='platform' && $snapshot['address']===strtolower($addr) && $snapshot['account_revision']===1 && $snapshot['platform_revision']==$saved['data']['revision'],'encrypted order binds address and both revisions');
     check($snapshot['appkey']===$token && lib\Channel::getSub($gatewayId)['appkey']==='','only trusted order code resolves platform token');
@@ -182,7 +217,16 @@ try {
     $expired=testTrade($gatewayId,'2.20'); cashier($expired);
     $DB->update('bepusdt_order',['expires_at'=>'2020-01-01 00:00:00'],['trade_no'=>$expired]);
     check(testTrade($gatewayId,'2.20')!==$expired,'expired upstream checkout is not reused');
-    $deliver($expired,platformReceipt($expired,$token,['status'=>3]));
+    check($deliver($expired,platformReceipt($expired,$token,['status'=>3]))==='ok'
+        && $DB->findColumn('bepusdt_order','state',['trade_no'=>$expired])==='expired','signed expiry is recorded before attempting token rotation');
+    $beforeRotation=Platform::row($DB);
+    $denied=adminBep('save',$rotation)['body'];
+    check($denied['code']===-1 && str_contains($denied['msg'],$expired) && Platform::row($DB)===$beforeRotation,
+        'an expired hosted checkout still blocks a different token on its own instance');
+    check($deliver($expired,platformReceipt($expired,$newToken))==='fail'
+        && $DB->findColumn('order','status',['trade_no'=>$expired])==0,'expired checkout still requires the original signing token');
+    check($deliver($expired,platformReceipt($expired,$token))==='ok'
+        && $DB->findColumn('bepusdt_order','state',['trade_no'=>$expired])==='paid','late success under the original token settles the expired checkout');
     check(userBep('enable',['id'=>(string)$gatewayId])['code']===0 && userBep('default',['id'=>(string)$gatewayId])['code']===0,'tested hosted account can be selected');
     check(userBep('save',['id'=>(string)$gatewayId]+$fields)['code']===-1,'edit requires disabling account first');
     $ethType=$DB->findColumn('channel','type',['id'=>$ethParent]);
@@ -213,6 +257,8 @@ try {
     adminBep('disable');
     check(!$svc->config($svc->owned(1000,$gatewayId))['platform_available'] && lib\BepusdtAccount::route($DB,1000,$ethType,$eth,1)===false,'disabled platform preserves historical channel identity and closes new routes');
     $trade=$businesses[0];$paid=platformReceipt($trade,$token,['token'=>$fields['address']]);
+    check($deliver($trade,platformReceipt($trade,$token,['status'=>3]))==='ok'
+        && $DB->findColumn('bepusdt_order','state',['trade_no'=>$trade])==='expired','business expiry allows the subsequent late paid callback');
     check($deliver($trade,$paid)==='ok' && $deliver($trade,$paid)==='ok','disabled platform confirms one real business callback');
     check($DB->getColumn('SELECT COUNT(*) FROM pre_collection_notify WHERE trade_no=:t AND success=1',[':t'=>$trade])==1 && $DB->findColumn('order','notify',['trade_no'=>$trade])==0,'wire merchant validates downstream signature and acknowledges exactly once');
     check($DB->findColumn('user','money',['uid'=>1000])===$moneyBefore && !$DB->getColumn('SELECT COUNT(*) FROM pre_record WHERE trade_no=:t',[':t'=>$trade]),'no principal, fee or referral credit');
@@ -229,12 +275,20 @@ try {
     reject(fn()=>Platform::probe($DB,'local-admin',$duringProbe),'stale successful probe cannot overwrite concurrent credential rotation');
     check($updated['credentials_changed'] && $updated['data']['revision']===$saved['data']['revision']+1 && !$updated['data']['verified_at'] && !$updated['data']['enabled'],'rotate endpoint and token: pause, advance version, reset probe');
     check(!$svc->owned(1000,$gatewayId)['tested_at'] && (bool)$svc->owned(1000,$ids['usdt.solana'])['tested_at'],'rotation resets only hosted tests');
+    // Instance A still owes callbacks. Instance B can rotate its own token independently.
+    $isolated=['token'=>bin2hex(random_bytes(24))]+$settings2;
+    $independent=adminBep('save',$isolated)['body'];
+    check($independent['code']===0 && $independent['credentials_changed'],'pending old-instance orders do not block the new instance rotating independently');
+    $wrongReturn=adminBep('save',['endpoint'=>$settings['endpoint'],'token'=>'']+$isolated)['body'];
+    check($wrongReturn['code']===-1 && adminBep('get')['body']['data']['endpoint']===$settings2['endpoint'],'returning with an inherited incompatible token is rejected');
+    check(adminBep('save',$settings)['body']['code']===0,'returning with the original token preserves pending callbacks');
+    check(adminBep('save',$settings2)['body']['code']===0,'the independent instance can resume while original receipts drain');
     $audit=adminBep('get')['body']['data']['audit'];
     check(count(array_diff(['停用托管','启用托管','保存配置','探测通过','探测失败'],array_column($audit,'action')))===0 && $audit[0]['actor']==='local-admin','admin actions carry actor and redacted audit details');
     ageBepProbe(); adminBep('probe'); adminBep('enable');
     check(lib\BepusdtAccount::route($DB,1000,$ethType,$eth,1)===false,'updated gateway still requires merchant acceptance');
     $afterRotation=testTrade($gatewayId);check($afterRotation!==$open && cashier($afterRotation)['type']==='jump','rotated platform gets new checkout');
-    check($deliver($open,platformReceipt($open,$token))==='ok' && !$svc->owned(1000,$gatewayId)['tested_at'],'old signed test cannot qualify new platform revision');
+    check($deliver($open,platformReceipt($open,$wire[$host]['key']))==='ok' && !$svc->owned(1000,$gatewayId)['tested_at'],'old signed test cannot qualify new platform revision');
     check($deliver($afterRotation,platformReceipt($afterRotation,$token))==='fail','rotated order rejects prior credential');
     check($deliver($afterRotation,platformReceipt($afterRotation,$newToken))==='ok' && (bool)$svc->owned(1000,$gatewayId)['tested_at'],'new signed test restores eligibility');
 
@@ -265,6 +319,18 @@ try {
     $svc->action(1000,$sibling,'archive');
     check((int)$DB->findColumn('bepusdt_address','uid',['family'=>'evm','address'=>strtolower($addr)])===1000,'unknown order retains the requested wallet lock after archive');
     unset($wire[$newHost]['reply_address']); $persist();
+    $cipher=$DB->findColumn('bepusdt_order','config_snapshot',['trade_no'=>$wrong]);
+    try {
+        $DB->update('bepusdt_order',['config_snapshot'=>substr($cipher,0,12)],['trade_no'=>$wrong]);
+        $unreadable=adminBep('save',$isolated)['body'];
+        check($unreadable['code']===-1 && str_contains($unreadable['msg'],$wrong) && str_contains($unreadable['msg'],'快照'),'unreadable in-flight snapshot cannot silently authorize a credential change');
+    } finally {
+        $DB->update('bepusdt_order',['config_snapshot'=>$cipher],['trade_no'=>$wrong]);
+    }
+    $blocked=adminBep('save',$isolated)['body'];
+    check($blocked['code']===-1 && str_contains($blocked['msg'],$wrong),'unknown outcome still protects the original endpoint after account archive');
+    check(adminBep('disable')['body']['code']===0 && adminBep('save',['token'=>'','networks'=>[]]+$settings2)['body']['code']===0,'unknown allows pause and network-only edits');
+    check(adminBep('save',['token'=>$isolated['token']]+$settings)['body']['code']===0,'after A drains its own orders it accepts a new token while B has an unknown order');
 
     // Existing administrator orders created before cutover have no BEpusdt snapshot.
     $adminParent=$DB->insert('channel',['type'=>$ethType,'plugin'=>'bepusdt','mode'=>0,'status'=>1,'name'=>'旧管理员网关','rate'=>'100.00',

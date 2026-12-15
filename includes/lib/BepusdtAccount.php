@@ -5,9 +5,69 @@ final class BepusdtAccount
 {
     private $db;
     public function __construct($db) { $this->db=$db; }
+
+    private static function groupChannels($db,array $group,int $gid): array
+    {
+        $info=$group['info']??'';
+        if (empty($info) && $gid!==0) $info=$db->findColumn('group','info',['gid'=>0]);
+        $channels=json_decode(is_string($info)?$info:'{}',true);
+        return is_array($channels)?$channels:[];
+    }
+
+    public static function ineligibleReason(array $user): string
+    {
+        if ((int)$user['status']!==1) return '商户已停用，暂不能操作收款账号';
+        if ((int)$user['pay']===2) return '收款权限待审核';
+        if ((int)$user['pay']!==1) return '商户尚未开通收款权限';
+        if (!empty($GLOBALS['conf']['cert_force']) && empty($user['cert'])) return '请先完成强制实名认证';
+        return '';
+    }
+
+    public static function entitlement($db,int $uid,bool $lock=false,?array $platform=null): array
+    {
+        if ($lock && $platform===null) $platform=BepusdtPlatform::row($db,true);
+        [$user,$group,$plan]=MerchantSubscription::current($db,$uid,$lock);
+        $channels=self::groupChannels($db,$group,(int)$user['gid']);
+        $reason=self::ineligibleReason($user);
+        $eligible=$reason==='';
+        $free=BepusdtPlatform::freeQuota($db,$platform);
+        $usage=MerchantChannel::usage($db,$uid,$plan['self_service']);
+        $planActive=(bool)$plan['active'];
+        $planLimit=(int)$plan['limit'];
+        $planSelf=$planActive && $plan['self_service'] && MerchantChannel::installed();
+        $active=$eligible && ($planActive || $free>0);
+        // 关闭免费名额时，未初始化通用自助的站点仍沿用原套餐的配置与启用门禁。
+        $paidChannelsOff=$free===0 && $plan['self_service'] && !MerchantChannel::installed();
+        if (!$active || $paidChannelsOff) $saveLimit=$enableLimit=0;
+        elseif (!$planActive) $saveLimit=$enableLimit=$free;
+        elseif (!$planSelf) $saveLimit=$enableLimit=max($free,$planLimit);
+        else {
+            $saveLimit=min(max($free,$planLimit),$free+max(0,$planLimit-$usage['other']['saved']));
+            $enableLimit=min(max($free,$planLimit),$free+max(0,$planLimit-$usage['other']['enabled']));
+        }
+        return [
+            'name'=>$group['name']??'默认套餐','endtime'=>$user['endtime'],'channels'=>$channels,
+            'limit'=>$free===0?$planLimit:($active?$enableLimit:$free),
+            'self_service'=>$free===0?$plan['self_service']:($planSelf && $planLimit>$free),
+            'used'=>$usage['bepusdt']['saved']+($free===0 && $plan['self_service']?$usage['other']['saved']:0),
+            'enabled_used'=>$usage['bepusdt']['enabled']+($free===0 && $plan['self_service']?$usage['other']['enabled']:0),
+            'active'=>$active,'eligible'=>$eligible,'ineligible_reason'=>$reason,
+            'free_limit'=>$free,'plan_active'=>$planActive,'plan_limit'=>$planLimit,'plan_self_service'=>$planSelf,
+            'bepusdt_used'=>$usage['bepusdt']['saved'],'bepusdt_enabled_used'=>$usage['bepusdt']['enabled'],
+            'save_limit'=>$saveLimit,'enable_limit'=>$enableLimit,
+        ];
+    }
+
+    public static function requireEntitlement($db,int $uid,bool $lock=false,?array $platform=null): array
+    {
+        $entitlement=self::entitlement($db,$uid,$lock,$platform);
+        if (!$entitlement['eligible']) throw new \InvalidArgumentException($entitlement['ineligible_reason']);
+        if (!$entitlement['active']) throw new \InvalidArgumentException('当前套餐未开通自助收款或已到期，请先购买或续期');
+        return $entitlement;
+    }
     public function owned($uid,$id,$lock=false)
     {
-        $r=$this->db->getRow('SELECT A.*,S.name,S.status,S.channel,T.name trade_type FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid JOIN pre_channel C ON C.id=S.channel JOIN pre_type T ON T.id=C.type WHERE A.uid=:uid AND A.id=:id AND A.deleted_at IS NULL'.($lock?' FOR UPDATE':''),[':uid'=>$uid,':id'=>$id]);
+        $r=$this->db->getRow('SELECT A.*,S.name,S.status,S.channel,T.name trade_type FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid JOIN pre_channel C ON C.id=S.channel JOIN pre_type T ON T.id=C.type WHERE A.uid=:uid AND A.id=:id AND A.deleted_at IS NULL'.($lock?' FOR UPDATE OF A,S':''),[':uid'=>$uid,':id'=>$id]);
         if (!$r) throw new \InvalidArgumentException('收款账号不存在');
         return $r;
     }
@@ -50,12 +110,17 @@ final class BepusdtAccount
             return DbTransaction::run($this->db,function() use($uid,$input,$parent,$id,$mode,$endpoint,$token,$timeout) {
                 $platform=BepusdtPlatform::row($this->db,true);
                 if (!$platform) throw new \InvalidArgumentException('请联系管理员完成 BEpusdt 地址归属迁移');
-                $policy=MerchantSubscription::requireActive($this->db,$uid,true);
-                if ($policy['self_service']) MerchantChannel::quota($this->db,$uid,false,$id?0:1);
+                $entitlement=self::requireEntitlement($this->db,(int)$uid,true,$platform);
+                if (!$id && $entitlement['bepusdt_used'] >= $entitlement['save_limit']) throw new \InvalidArgumentException('已达到稳定币账号名额，请归档闲置账号或联系管理员调整名额');
+                if ($id && !$entitlement['free_limit'] && $entitlement['self_service']) {
+                    if (!$entitlement['plan_self_service']) throw new \InvalidArgumentException('当前套餐未开通通道自助配置');
+                    if ($entitlement['used']>$entitlement['limit']) throw new \InvalidArgumentException('已超过套餐账号总数，请归档闲置账号');
+                }
                 $old=$id?$this->owned($uid,$id,true):null;
                 if ($old && (int)$old['status']!==0) throw new \InvalidArgumentException('请先停用账号再编辑');
                 $type=$input['trade_type']??($old['trade_type']??'usdt.trc20');
                 if ($old && ($old['trade_type']!==$type || (int)$old['channel']!==(int)$parent)) throw new \InvalidArgumentException('账号币种与网络不能修改，请新增对应组合的账号');
+                BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$type,(int)$parent,$entitlement['channels'],true);
                 $address=BepusdtNetwork::normalizeAddress($type,trim($input['address']??''));
                 $name=trim($input['name']??'');
                 if ($mode==='platform') {
@@ -70,14 +135,10 @@ final class BepusdtAccount
                     $secret=GatewaySecrets::encrypt(['token'=>$token],$uid);
                 }
                 if ($name==='' || mb_strlen($name)>30) throw new \InvalidArgumentException('账号名称请填写 1–30 个字');
-                $p=$this->db->getRow('SELECT C.*,T.name typename,T.status type_status FROM pre_channel C JOIN pre_type T ON T.id=C.type WHERE C.id=:id',[':id'=>$parent]);
-                if (!$p || $p['typename']!==$type || (int)$p['type_status']!==1 || $p['plugin']!=='bepusdt' || (int)$p['mode']!==1 || (int)$p['status']!==0 || (json_decode($p['config'],true)['bepusdt_managed']??null)!==1) throw new \RuntimeException('该币种与网络的 BEpusdt 自助收款模板未配置或已关闭');
                 BepusdtAddress::claim($this->db,$uid,$type,$address);
                 $fields=['gateway_mode'=>$mode,'endpoint'=>$endpoint,'secret'=>$secret,'address'=>$address,'timeout'=>$timeout,
                     'active_address_key'=>$mode==='platform'?$type.':'.$address:null];
                 if (!$id) {
-                    $count=$this->db->getColumn('SELECT COUNT(*) FROM pre_bepusdt_account WHERE uid=:uid AND deleted_at IS NULL',[':uid'=>$uid]);
-                    if ($count>=$policy['limit']) throw new \InvalidArgumentException('已达到套餐账号数量，请归档闲置账号或联系管理员调整套餐');
                     $id=$this->db->insert('subchannel',['uid'=>$uid,'channel'=>$parent,'name'=>$name,'status'=>0,'info'=>'{}','addtime'=>'NOW()','usetime'=>'NOW()']);
                     $this->db->insert('bepusdt_account',$fields+['id'=>$id,'uid'=>$uid,'created_at'=>'NOW()']);
                 } else {
@@ -109,19 +170,45 @@ final class BepusdtAccount
 
     public function verify($uid,$id): string
     {
-        MerchantSubscription::requireActive($this->db,$uid);
+        $entitlement=self::requireEntitlement($this->db,$uid);
         $r=$this->owned($uid,$id);
+        BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$r['trade_type'],(int)$r['channel'],$entitlement['channels']);
         if (($r['gateway_mode']??'self')==='platform') {
             BepusdtPlatform::requireAvailable($this->db,$GLOBALS['conf'],$r['trade_type']);
-            return '平台已统一校验接口，请直接创建测试收款';
+            return $r['tested_at']?'平台已统一校验接口，原到账测试仍有效，无需再次转账测试':'平台已统一校验接口，请直接创建测试收款';
         }
-        $c=$this->config($r);
         if ($r['verified_at'] && time()-strtotime($r['verified_at'])<15) throw new \InvalidArgumentException('请稍等 15 秒再校验');
-        try { (new BepusdtClient($c['appurl'],$c['appkey']))->probe(); }
-        catch (\Throwable $e) { $this->db->update('bepusdt_account',['verified_at'=>null,'last_error'=>'接口校验失败，请检查地址、证书及 Token'],['id'=>$id,'secret'=>$r['secret']]); throw $e; }
-        if (!$this->db->exec('UPDATE pre_bepusdt_account SET verified_at=NOW(),last_error=NULL WHERE id=:id AND secret=:secret',[':id'=>$id,':secret'=>$r['secret']])) throw new \RuntimeException('配置已变更，请重新校验');
-        $this->audit($uid,$id,'接口校验通过');
-        return '接口签名校验通过，请继续测试收款与到账回调';
+        $config=$this->config($r);
+        // 探测期间释放数据库锁，回写只接受仍属于该商户的同一版本。
+        try { $verified=(new BepusdtClient($config['appurl'],$config['appkey']))->probe()===true; }
+        catch (\Throwable $e) { $verified=false; }
+        $message=DbTransaction::run($this->db,function() use ($uid,$id,$r,$verified) {
+            $platform=BepusdtPlatform::row($this->db,true);
+            if ($verified) $access=self::requireEntitlement($this->db,$uid,true,$platform);
+            else MerchantSubscription::current($this->db,$uid,true);
+            $current=$this->owned($uid,$id,true);
+            if ($current['revision']!==$r['revision'] || $current['secret']!==$r['secret']) throw new \InvalidArgumentException('配置已变更，请重新校验');
+            if (!$verified) {
+                $error='接口校验失败，请检查地址、证书及 Token';
+                if ($current['tested_at']) $error.='。原到账测试仍有效，修复后只需重新校验接口，无需再次转账测试。';
+                $this->db->update('bepusdt_account',['verified_at'=>null,'last_error'=>$error],['id'=>$id,'uid'=>$uid]);
+                return $error;
+            }
+            $template=BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$current['trade_type'],(int)$current['channel'],$access['channels'],true);
+            $this->db->update('bepusdt_account',['verified_at'=>'NOW()','last_error'=>null],['id'=>$id,'uid'=>$uid]);
+            $this->audit($uid,$id,'接口校验通过');
+            if (!$current['tested_at']) return '接口签名校验通过，请继续测试收款与到账回调';
+            $msg='接口校验通过，原到账测试仍有效，无需再次转账测试。';
+            $enabled=$access['bepusdt_enabled_used'];
+            if ($enabled+($current['status']?0:1)>$access['enable_limit']) return $msg.'请先停用超出名额的账号。';
+            if (!$current['status']) return $msg.'可以直接启用账号。';
+            $selected=$this->db->findColumn('bepusdt_route','account_id',['uid'=>$uid,'type'=>$template['type']]);
+            if ((int)$selected!==(int)$id) return $msg.'账号已启用，可设为默认收款。';
+            $route=self::route($this->db,$uid,$template['type'],$current['trade_type'],0);
+            return $msg.($route?'已恢复默认收款。':'已保留默认设置，请核对通道的开放条件。');
+        });
+        if (!$verified) throw new \InvalidArgumentException($message);
+        return $message;
     }
     public static function testVersion(array $config): array
     {
@@ -144,13 +231,13 @@ final class BepusdtAccount
         if ((float)$amount<0.1 || (float)$amount>100) throw new \InvalidArgumentException('测试金额须为 0.10–100.00 元');
         return DbTransaction::run($this->db,function() use ($uid,$id,$amount) {
             $platform=BepusdtPlatform::row($this->db,true);
-            $policy=MerchantSubscription::requireActive($this->db,$uid,true);
+            $entitlement=self::requireEntitlement($this->db,(int)$uid,true,$platform);
             $r=$this->owned($uid,$id,true);
+            $template=BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$r['trade_type'],(int)$r['channel'],$entitlement['channels'],true);
             if ($r['gateway_mode']==='platform') BepusdtPlatform::requireAvailable($this->db,$GLOBALS['conf'],$r['trade_type'],$platform);
             elseif (!$r['verified_at']) throw new \InvalidArgumentException('请先校验接口');
             $config=$this->config($r,$platform);
-            $type=$this->db->findColumn('channel','type',['id'=>$r['channel']]);
-            if (isset($policy['channels'][$type]) && (int)$policy['channels'][$type]['channel']===0) throw new \InvalidArgumentException('套餐已关闭该支付方式');
+            $type=$template['type'];
             $marker=json_encode(['bepusdt_test'=>1]+self::testVersion($config),JSON_THROW_ON_ERROR);
             $old=$this->db->getRow("SELECT O.trade_no,B.state,B.config_snapshot,B.network,B.address
                 FROM pre_order O LEFT JOIN pre_bepusdt_order B ON B.trade_no=O.trade_no
@@ -179,21 +266,25 @@ final class BepusdtAccount
     {
         return DbTransaction::run($this->db,function() use($uid,$id,$action) {
             $platform=BepusdtPlatform::row($this->db,true);
-            MerchantSubscription::current($this->db,$uid,true);
+            $activate=in_array($action,['enable','default'],true);
+            if ($activate) $entitlement=self::requireEntitlement($this->db,$uid,true,$platform);
+            else MerchantSubscription::current($this->db,$uid,true);
             $r=$this->owned($uid,$id,true);
-            if (in_array($action,['enable','default'],true)) {
-                $policy=MerchantSubscription::requireActive($this->db,$uid);
-                if ($policy['self_service']) MerchantChannel::quota($this->db,$uid,true,$action==='enable' && !$r['status']?1:0);
+            if ($activate) {
+                BepusdtNetwork::requireTemplate($this->db,$GLOBALS['conf'],$r['trade_type'],(int)$r['channel'],$entitlement['channels'],true);
                 if ($r['gateway_mode']==='platform') {
                     BepusdtPlatform::requireAvailable($this->db,$GLOBALS['conf'],$r['trade_type'],$platform);
                     if ($r['address']==='') throw new \InvalidArgumentException('托管账号缺少收款地址');
                 }
-                if (($r['gateway_mode']!=='platform' && !$r['verified_at']) || !$r['tested_at']) throw new \InvalidArgumentException('请先通过接口校验和测试订单到账验收');
-                $enabled=$this->db->getColumn('SELECT COUNT(*) FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id WHERE A.uid=:uid AND A.deleted_at IS NULL AND S.status=1 AND A.id<>:id',[':uid'=>$uid,':id'=>$id]);
-                if ($enabled>=$policy['limit']) throw new \InvalidArgumentException('已达到套餐启用账号数量，请先停用其它账号');
+                if ($r['gateway_mode']!=='platform' && !$r['verified_at']) {
+                    throw new \InvalidArgumentException($r['tested_at']?'请重新校验接口，原到账测试仍有效，无需再次转账测试。':'请先校验接口，再测试收款与到账回调。');
+                }
+                if (!$r['tested_at']) throw new \InvalidArgumentException('请先完成测试收款与到账回调。');
+                $additional=$action==='enable' && !$r['status']?1:0;
+                if ($entitlement['bepusdt_enabled_used']+$additional>$entitlement['enable_limit']) throw new \InvalidArgumentException('已达到稳定币启用账号名额，请先停用闲置账号');
             }
-            if ($action==='enable') $this->db->update('subchannel',['status'=>1],['id'=>$id]);
-            elseif ($action==='disable') $this->db->update('subchannel',['status'=>0],['id'=>$id]);
+            if ($action==='enable') $this->db->update('subchannel',['status'=>1],['id'=>$id,'uid'=>$uid]);
+            elseif ($action==='disable') $this->db->update('subchannel',['status'=>0],['id'=>$id,'uid'=>$uid]);
             elseif ($action==='default') {
                 if ((int)$r['status']!==1) throw new \InvalidArgumentException('请先启用账号');
                 $type=$this->db->findColumn('channel','type',['id'=>$r['channel']]);
@@ -212,26 +303,24 @@ final class BepusdtAccount
         if (empty($GLOBALS['conf']['bepusdt_parent']) || !empty($GLOBALS['platform_payment'])) return null;
         $route=$db->find('bepusdt_route','*',['uid'=>$uid,'type'=>$type]);
         if (!$route) {
-            if (!isset(BepusdtNetwork::TYPES[$name]) || !BepusdtPlatform::row($db)) return null;
-            // A hosted account is an explicit direct-wallet choice; never let an unset default
-            // quietly fall through to a platform pool for the same payment type.
-            if ($db->getColumn("SELECT 1 FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid
-                JOIN pre_channel C ON C.id=S.channel WHERE A.uid=:uid AND C.type=:type AND A.gateway_mode='platform'
-                  AND A.deleted_at IS NULL LIMIT 1",[':uid'=>$uid,':type'=>$type])) return false;
+            if (!isset(BepusdtNetwork::TYPES[$name])) return null;
+            $platform=BepusdtPlatform::row($db);
+            if (!$platform) return null;
+            // 已选托管，或免费模式已有自有账号时，缺少默认账号应暂停该方式。
+            $hosted=$db->getColumn("SELECT MAX(A.gateway_mode='platform') FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id AND S.uid=A.uid
+                JOIN pre_channel C ON C.id=S.channel WHERE A.uid=:uid AND C.type=:type AND A.deleted_at IS NULL",[':uid'=>$uid,':type'=>$type]);
+            if ($hosted===false || (int)$hosted===1 || ($hosted!==null && BepusdtPlatform::freeQuota($db,$platform)>0)) return false;
             return null;
         }
         try {
-            $policy=MerchantSubscription::requireActive($db,$uid);
-            if (isset($policy['channels'][$type]) && (int)$policy['channels'][$type]['channel']===0) return false;
+            $entitlement=self::requireEntitlement($db,(int)$uid);
             $r=(new self($db))->owned($uid,$route['account_id']);
-            $enabled=$db->getColumn('SELECT COUNT(*) FROM pre_bepusdt_account A JOIN pre_subchannel S ON S.id=A.id WHERE A.uid=:uid AND A.deleted_at IS NULL AND S.status=1',[':uid'=>$uid]);
-            if ((int)$r['status']!==1 || !$r['tested_at'] || $enabled>$policy['limit']) return false;
+            if ((int)$r['status']!==1 || !$r['tested_at'] || $entitlement['bepusdt_enabled_used']>$entitlement['enable_limit']) return false;
             if (($r['gateway_mode']??'self')==='platform') {
                 if (BepusdtNetwork::normalizeAddress($name,$r['address'])==='' || !BepusdtPlatform::isAvailable($db,$GLOBALS['conf'],$name)) return false;
             } elseif (!$r['verified_at']) return false;
-            if ($policy['self_service']) MerchantChannel::quota($db,$uid,true);
-            $p=$db->getRow('SELECT C.*,T.status type_status FROM pre_channel C JOIN pre_type T ON T.id=C.type WHERE C.id=:id',[':id'=>$r['channel']]);
-            if (!$p || (int)$p['type_status']!==1 || $p['plugin']!=='bepusdt' || (int)$p['mode']!==1 || (int)$p['type']!==(int)$type || !empty($p['daystatus']) || !isset(BepusdtNetwork::TYPES[$name]) || $r['trade_type']!==$name || (int)$p['status']!==0 || (json_decode($p['config'],true)['bepusdt_managed']??null)!==1) return false;
+            $p=BepusdtNetwork::requireTemplate($db,$GLOBALS['conf'],$name,(int)$r['channel'],$entitlement['channels']);
+            if ((int)$p['type']!==(int)$type || $r['trade_type']!==$name) return false;
             if ($money>0 && ((!empty($p['paymin']) && $money<$p['paymin']) || (!empty($p['paymax']) && $money>$p['paymax']))) return false;
             if (!empty($p['timestart']) || !empty($p['timestop'])) {
                 $hour=(int)date('H');

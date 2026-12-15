@@ -95,10 +95,11 @@ $nativeRoute=Channel::getSubmitInfo(1,'alipay',1000,$gid,1);check($nativeRoute['
 check(probe(['pay_api'=>'native-saas-fee'])['code']===1,'native SaaS API selection');$no=$DB->find('order','*',['out_trade_no'=>'native-saas-fee']);check($no['realmoney']==='1.00' && $no['getmoney']==='1.00','native minimum and random fee bypass');
 reject(fn()=>$svc->save(1000,$input),'native consumes generic quota');
 $beType=$DB->insert('type',['name'=>'usdt.trc20','showname'=>'USDT','status'=>1]);$beParent=$DB->insert('channel',['type'=>$beType,'plugin'=>'bepusdt','name'=>'BE template','mode'=>1,'status'=>0,'config'=>'{"bepusdt_managed":1}']);
+$conf['bepusdt_parent']=$beParent;
+$DB->exec("INSERT INTO pre_config (k,v) VALUES ('bepusdt_parent',:parent) ON DUPLICATE KEY UPDATE v=VALUES(v)",[':parent'=>$beParent]);
 $beInput=['name'=>'BE quota','endpoint'=>'https://8.8.8.8/','token'=>'synthetic-be-token','timeout'=>'1200'];
 reject(fn()=>(new lib\BepusdtAccount($DB))->save(1000,$beInput,$beParent),'BE consumes total quota');
 $svc->action(1000,$qq,'archive');$be=(new lib\BepusdtAccount($DB))->save(1000,$beInput,$beParent);check(Channels::count($DB,1000)===4,'BE and native share restored slot');
-$conf['bepusdt_parent']=$beParent;
 $DB->update('bepusdt_platform',['enabled'=>1,'verified_at'=>'NOW()','networks'=>'["usdt.trc20"]','endpoint'=>$beInput['endpoint'],
     'secret'=>lib\GatewaySecrets::encrypt(['token'=>bin2hex(random_bytes(24))],0,'bepusdt-platform')],['id'=>1]);
 $hosted=['gateway_mode'=>'platform','trade_type'=>'usdt.trc20','address'=>'T'.str_repeat('C',33)];
@@ -106,8 +107,77 @@ $beAccounts=new lib\BepusdtAccount($DB);
 reject(fn()=>$beAccounts->save(1000,$hosted,$beParent),'hosted and self share SaaS quota with native and generic accounts');
 $hostedId=$beAccounts->save(1000,['id'=>$be]+$hosted,$beParent);
 check($hostedId==$be && Channels::count($DB,1000)===4,'mode switch consumes the original slot');
+
+// Compare the merchant's real list response with the routing decision on a plan downgrade.
+$bepList=static fn(int $uid=1000)=>probe(['bepusdt_list'=>true,'method'=>'GET','uid'=>$uid]);
+$groupConfig=$DB->findColumn('group','config',['gid'=>$gid]);
+$DB->update('bepusdt_account',['tested_at'=>'NOW()'],['id'=>$hostedId]);
+$beAccounts->action(1000,$hostedId,'enable');
+$beAccounts->action(1000,$hostedId,'default');
+$svc->action(1000,$wx,'enable');
+$DB->update('group',['config'=>'{"merchant_channels_enabled":1,"merchant_channels_accounts":2}'],['gid'=>$gid]);
+$list=$bepList();
+check($list['code']===0 && count($list['data'])===1 && $list['subscription']['used']===4
+    && ($list['subscription']['enabled_used']??null)===3 && $list['subscription']['limit']===2,
+    'BE list counts enabled hosted, native QR and generic accounts across shared quota');
+check(Channel::getSubmitInfo($beType,'usdt.trc20',1000,$gid,1)===false,'shared downgrade blocks the saved hosted route');
+$other=$bepList(1001);
+check($other['code']===0 && $other['subscription']['used']===0 && $other['subscription']['enabled_used']===0,'shared list only counts the requesting merchant');
+$svc->action(1000,$wx,'disable');
+$list=$bepList();
+check($list['subscription']['enabled_used']===2 && $list['subscription']['used']===4,'disabling another channel frees enabled quota and retains saved quota');
+check((int)(Channel::getSubmitInfo($beType,'usdt.trc20',1000,$gid,1)['subchannel']??0)===(int)$hostedId,'shared hosted route recovers with its original default');
+$DB->update('group',['config'=>'{"bepusdt_enabled":1,"bepusdt_accounts":1}'],['gid'=>$gid]);
+$list=$bepList();
+check(!$list['subscription']['self_service'] && $list['subscription']['used']===1 && $list['subscription']['enabled_used']===1,'BE-only plan excludes the enabled native QR and other saved channels');
+$beAccounts->action(1000,$hostedId,'disable');
+$list=$bepList();
+check($list['subscription']['used']===1 && $list['subscription']['enabled_used']===0,'BE-only disabled account is still saved');
+$beAccounts->action(1000,$hostedId,'unroute');
+$beAccounts->action(1000,$hostedId,'archive');
+$list=$bepList();
+check($list['subscription']['used']===0 && $list['subscription']['enabled_used']===0,'BE-only list excludes archived accounts');
+$DB->update('group',['config'=>$groupConfig],['gid'=>$gid]);
 $DB->update('user',['endtime'=>'2020-01-01 00:00:00'],['uid'=>1000]);check(Channel::getSubmitInfo(1,'alipay',1000,$gid,1)===false,'expired native route stops');reject(fn()=>$nativeSvc->save(1000,['name'=>'x'],$nativeParent),'expired native creation rejected');$DB->update('user',['endtime'=>$expiry],['uid'=>1000]);
 $rollback=makeOrder($wx,3,'{"merchant_channel_test":1}');Channels::prepare($DB,$rollback,Channel::getSub($wx),'submit');$DB->exec("CREATE TRIGGER bt_channel_fail BEFORE INSERT ON pre_merchant_channel_audit FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic failure'");
 reject(fn()=>Channels::settle($DB,$rollback,'rollback-provider'),'receipt audit failure aborts transaction');$DB->exec('DROP TRIGGER bt_channel_fail');check($DB->findColumn('order','status',['trade_no'=>$rollback['trade_no']])==0 && !$DB->findColumn('merchant_channel_order','paid_at',['trade_no'=>$rollback['trade_no']]),'settlement and receipt roll back together');
 $conf['merchant_channels']=0;check(Channels::isOrder($DB,$rollback),'historical channel identity survives disabled entry');check(Channel::getSubmitInfo(1,'alipay',1000,$gid,1)===false,'disabled service never falls back to platform');$conf['merchant_channels']=1;
+// 通用高配套餐中稳定币先用免费名额。其他自配账号只和超出免费部分的稳定币共享。
+$quotaGroup=$DB->insert('group',['name'=>'五账号测试套餐','config'=>'{"merchant_channels_enabled":1,"merchant_channels_accounts":5}','info'=>'{}']);
+$quotaUid=4321;
+$DB->insert('user',['uid'=>$quotaUid,'gid'=>$quotaGroup,'endtime'=>$expiry,'pay'=>1,'status'=>1,'key'=>'synthetic-key']);
+lib\BepusdtPlatform::saveFreeQuota($DB,2,'本地共享名额测试');
+$quotaFields=['name'=>'测试配额','trade_type'=>'usdt.trc20']+$beInput;
+$quotaIds=[];
+for ($i=0;$i<5;$i++) {
+    $beId=$beAccounts->save($quotaUid,$quotaFields,$beParent);
+    $quotaIds[]=$beId;
+    $DB->update('bepusdt_account',['verified_at'=>'NOW()','tested_at'=>'NOW()'],['id'=>$beId]);
+    $beAccounts->action($quotaUid,$beId,'enable');
+}
+$beAccounts->action($quotaUid,$quotaIds[0],'default');
+$quotaSub=$bepList($quotaUid)['subscription'];
+check($quotaSub['plan_active'] && $quotaSub['plan_self_service'] && $quotaSub['self_service'] && $quotaSub['plan_limit']===5 && $quotaSub['bepusdt_used']===5 && $quotaSub['enable_limit']===5,'高配套餐仍可同时使用 5 个 BEpusdt 账号');
+check(Channels::count($DB,$quotaUid)===3 && Channels::count($DB,$quotaUid,true)===3,'5 个 BEpusdt 中只有超出 2 个免费部分的 3 个占共享名额');
+reject(fn()=>$beAccounts->save($quotaUid,$quotaFields,$beParent),'免费值不与更高套餐上限叠加');
+$general=[];
+for ($i=0;$i<2;$i++) $general[]=$svc->save($quotaUid,$input);
+reject(fn()=>$svc->save($quotaUid,$input),'两组名额均用尽后拒绝其他通道');
+$channelsList=probe(['uid'=>$quotaUid,'method'=>'GET','get'=>['act'=>'list']]);
+check($channelsList['special']['bepusdt_free']===2 && $channelsList['subscription']['used']===5,'支付通道页面只统计实际占用的付费名额');
+$metadata=probe(['uid'=>$quotaUid,'method'=>'GET','get'=>['act'=>'list'],'merchant_channels'=>0]);
+check($metadata['special']['bepusdt_free']===2 && $metadata['special']['bepusdt_eligible'] && !$metadata['subscription']['active'] && $metadata['catalog']===[] && $metadata['data']===[],'单独开启稳定币时只读展示入口');
+check(probe(['uid'=>$quotaUid,'get'=>['act'=>'save'],'post'=>['csrf'=>'synthetic-csrf']+$input,'merchant_channels'=>0])['code']===-1,'单独开启稳定币仍拒绝付费通道配置');
+$workspace=lib\MerchantWorkspace::overview($DB,$quotaUid);
+check($workspace['used']===5 && $workspace['bepusdt_used']===5 && $workspace['bepusdt_free']===2,'工作台分别报告付费和稳定币名额');
+$DB->update('group',['config'=>'{"merchant_channels_enabled":1,"merchant_channels_accounts":3}'],['gid'=>$quotaGroup]);
+$sub=$bepList($quotaUid)['subscription'];
+check($sub['save_limit']===3 && $sub['enable_limit']===3 && Channel::getSubmitInfo($beType,'usdt.trc20',$quotaUid,$quotaGroup,1)===false,'降级后按两类占用分别推导上限并暂停');
+foreach (array_slice($quotaIds,-2) as $beId) $beAccounts->action($quotaUid,$beId,'disable');
+check((int)Channel::getSubmitInfo($beType,'usdt.trc20',$quotaUid,$quotaGroup,1)['subchannel']===(int)$quotaIds[0],'停用超额账号后恢复已验收的默认账号');
+$DB->update('group',['config'=>'{"bepusdt_enabled":1,"bepusdt_accounts":5}'],['gid'=>$quotaGroup]);
+$sub=$bepList($quotaUid)['subscription'];
+check(!$sub['plan_self_service'] && $sub['save_limit']===5 && $sub['enable_limit']===5,'专属套餐保留较高上限并排除其他通道');
+lib\BepusdtPlatform::saveFreeQuota($DB,0,'本地共享名额测试');
+check(Channels::count($DB,$quotaUid)===7 && $bepList($quotaUid)['subscription']['limit']===5,'恢复零免费值后回到原共享统计与专属限额');
 echo "Merchant channels: $checks checks passed\n";
