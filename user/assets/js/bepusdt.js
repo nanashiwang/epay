@@ -3,6 +3,23 @@
   const root = document.getElementById('bepusdt'), $ = id => document.getElementById(id), form = $('bep-form'), dialog = $('bep-dialog');
   if (!root || !form || !dialog) return;
 
+  document.documentElement.classList.add('bep-page');
+  if (document.body) document.body.classList.add('bep-page');
+
+  function syncHostHeaderOffset() {
+    const appWrap = document.querySelector('.app-header-fixed');
+    const appHeader = document.getElementById('header');
+    if (!appWrap || !appHeader) return;
+    const h = Math.ceil(appHeader.getBoundingClientRect().height || 0);
+    appWrap.style.paddingTop = h > 50 ? `${h}px` : '';
+  }
+  syncHostHeaderOffset();
+  window.addEventListener('resize', syncHostHeaderOffset, { passive: true });
+
+  const testDialog = $('bep-test-dialog');
+  const testForm = $('bep-test-form');
+  const testAmountInput = $('bep-test-amount');
+
   const KNOWN_NETWORKS = {
     'usdt.trc20': { name: 'USDT / TRON (TRC20)', family: 'tron' },
     'usdt.erc20': { name: 'USDT / Ethereum (ERC20)', family: 'evm' },
@@ -18,20 +35,137 @@
     'usdc.solana': { name: 'USDC / Solana', family: 'solana' },
   };
 
-  let tab = 'accounts', page = 1, revision = 0, listRevision = 0, active = false, loaded = false, networks = [], platform = { enabled: false, networks: [] }, editingAccount = null, savingInFlight = false, actionInFlight = false, pendingRefresh = null, lastListPayload = null;
+  let tab = 'accounts', page = 1, revision = 0, listRevision = 0, active = false, loaded = false, networks = [], platform = { enabled: false, networks: [] }, editingAccount = null, testingAccount = null, testingSnapshot = null, savingInFlight = false, actionInFlight = false, pendingRefresh = null, lastListPayload = null;
 
   const platformRadio = $('bep-mode-platform'), selfRadio = $('bep-mode-self');
   const currentMode = () => (platformRadio.checked && !platformRadio.disabled ? 'platform' : 'self');
   const networkName = type => networks.find(n => n.type === type)?.name || platform.networks.find(n => n.type === type)?.name || KNOWN_NETWORKS[type]?.name || type;
   const networkFamily = type => networks.find(n => n.type === type)?.family || platform.networks.find(n => n.type === type)?.family || KNOWN_NETWORKS[type]?.family || '';
 
+  const coinKind = type => (String(type || '').toLowerCase().startsWith('usdc.') ? 'USDC' : 'USDT');
+  const chainShortName = type => {
+    const full = String(networkName(type) || type || '');
+    const stripped = full.replace(/^USD[TC]\s*\/\s*/i, '').trim();
+    return stripped || full;
+  };
+  const formatMiddle = (value, head = 10, tail = 8) => {
+    const s = String(value || '');
+    if (s.length <= head + tail + 3) return s;
+    return `${s.slice(0, head)}…${s.slice(-tail)}`;
+  };
+
   const node = (tag, value, cls) => {
     const n = document.createElement(tag);
-    n.textContent = value ?? '—';
+    if (value !== null && value !== undefined) n.textContent = value;
+    else n.textContent = '—';
     if (cls) n.className = cls;
     return n;
   };
-  const message = value => { $('bep-message').textContent = value; $('bep-message').hidden = !value; };
+
+  function message(value, tone = '') {
+    const box = $('bep-message');
+    if (!box) return;
+    if (!value) {
+      box.replaceChildren();
+      box.className = '';
+      box.hidden = true;
+      return;
+    }
+    const isWarn = tone === 'warn' || (!tone && /失败|异常|未确认|待刷新|待核对|超时|拒绝|请勿重复|过期|暂停|超限|变更|关闭/.test(value));
+    box.className = isWarn ? 'is-warn' : '';
+    const left = node('span', '', 'bep-msg-left');
+    left.replaceChildren(node('span', '', 'bep-msg-dot'), node('span', value));
+    const closeBtn = node('button', '×', 'bep-msg-close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭提示');
+    closeBtn.onclick = () => message('');
+    box.replaceChildren(left, closeBtn);
+    box.hidden = false;
+  }
+
+  function renderKpiCard(el, opts) {
+    if (!el) return;
+    el.hidden = false;
+    el.className = 'bep-kpi-card' + (opts.cardTone ? ' ' + opts.cardTone : '');
+    const top = node('div', '', 'bep-kpi-top');
+    const pill = node('span', '', 'bep-kpi-pill' + (opts.pillTone ? ' ' + opts.pillTone : ''));
+    pill.replaceChildren();
+    if (opts.pulse) pill.append(node('i', '', 'bep-pulse'));
+    pill.append(document.createTextNode(opts.pillText || '—'));
+    top.replaceChildren(node('span', opts.label || '', 'bep-kpi-label'), pill);
+
+    const main = node('div', '', 'bep-kpi-main');
+    main.replaceChildren(
+      node('strong', opts.valueText || '—', 'bep-kpi-val'),
+      node('span', opts.subText || '', 'bep-kpi-sub')
+    );
+
+    const children = [top, main];
+    if (typeof opts.progress === 'number' && Number.isFinite(opts.progress)) {
+      const meter = node('div', '', 'bep-kpi-meter' + (opts.meterTone ? ' ' + opts.meterTone : ''));
+      const bar = document.createElement('span');
+      bar.style.width = `${Math.max(0, Math.min(100, opts.progress))}%`;
+      meter.replaceChildren(bar);
+      children.push(meter);
+    }
+    if (opts.noteText) {
+      children.push(node('p', opts.noteText, 'bep-kpi-note'));
+    }
+    if (opts.srText) {
+      children.push(node('span', opts.srText, 'bep-sr-only'));
+    }
+    el.replaceChildren(...children);
+  }
+
+  function renderStatusAlert(text, tone = 'warn') {
+    const alertBox = $('bep-status-alert');
+    if (!alertBox) return;
+    if (!text) {
+      alertBox.replaceChildren();
+      alertBox.hidden = true;
+      return;
+    }
+    alertBox.className = 'bep-alert-banner' + (tone === 'danger' ? ' is-danger' : '');
+    alertBox.replaceChildren(
+      node('span', tone === 'danger' ? '!' : '提示', 'bep-alert-icon'),
+      node('div', text, 'bep-alert-body')
+    );
+    alertBox.hidden = false;
+  }
+
+  async function copyToClipboard(text, btn) {
+    if (!text) return;
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (_) {}
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+    }
+    if (copied && btn) {
+      clearTimeout(btn._copyTimer);
+      btn.textContent = '已复制';
+      btn.classList.add('is-copied');
+      btn._copyTimer = setTimeout(() => {
+        if (btn.isConnected) {
+          btn.textContent = '复制';
+          btn.classList.remove('is-copied');
+        }
+      }, 1600);
+    }
+  }
 
   function addressHint() {
     const mode = currentMode();
@@ -232,8 +366,8 @@
     }
   }
 
-  function button(label, run, disabled = false, title = '') {
-    const b = node('button', label, 'btn btn-default');
+  function button(label, run, disabled = false, title = '', variantCls = '') {
+    const b = node('button', label, 'bep-btn' + (variantCls ? ' ' + variantCls : ''));
     b.type = 'button';
     b.disabled = disabled;
     if (title) b.title = title;
@@ -251,6 +385,145 @@
       }
     };
     return b;
+  }
+
+  function isAccountPlatformReady(acct, availNetworks, platObj) {
+    if (!isPlainObject(acct)) return false;
+    if (acct.gateway_mode !== 'platform') return true;
+    const type = String(acct.trade_type || '');
+    const templateOk = Array.isArray(availNetworks) && availNetworks.some(n => isPlainObject(n) && n.type === type);
+    if (!templateOk || !Boolean(acct.platform_ready)) return false;
+    if (isPlainObject(platObj)) {
+      if (!Boolean(platObj.enabled)) return false;
+      if (Array.isArray(platObj.networks) && !platObj.networks.some(n => isPlainObject(n) && n.type === type)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function buildTestingSnapshot(account, rev) {
+    const mode = account.gateway_mode === 'platform' ? 'platform' : 'self';
+    return {
+      listRevision: rev,
+      id: String(account.id),
+      gateway_mode: mode,
+      trade_type: String(account.trade_type || ''),
+      address: String(account.address || ''),
+      endpoint: mode === 'platform' ? '' : String(account.endpoint || ''),
+    };
+  }
+
+  function canTestAccount(acct, payload) {
+    if (!isPlainObject(payload) || !isPlainObject(acct)) {
+      return { ok: false, reason: '账号列表状态待确认，测试弹窗已自动关闭，请刷新后重新核对确认。' };
+    }
+    const plan = isPlainObject(payload.subscription) ? payload.subscription : {};
+    const isEligible = plan.eligible !== false;
+    const isActive = isEligible && Boolean(plan.active);
+    if (!isActive) {
+      return { ok: false, reason: '当前收款权益状态已变更，测试弹窗已自动关闭，请核对最新权益状态。' };
+    }
+    const availNets = Array.isArray(payload.networks) ? payload.networks : [];
+    const templateOk = availNets.some(n => isPlainObject(n) && n.type === acct.trade_type);
+    if (!templateOk) {
+      return { ok: false, reason: '该币种网络或直收模板已关闭，测试弹窗已自动关闭，请重新核对最新状态。' };
+    }
+    if (acct.gateway_mode === 'platform') {
+      if (!isAccountPlatformReady(acct, availNets, payload.platform)) {
+        return { ok: false, reason: '平台托管已暂停或该网络已关闭，测试弹窗已自动关闭，请重新核对确认。' };
+      }
+    } else if (!acct.verified_at) {
+      return { ok: false, reason: '自有网关接口待重新校验，测试弹窗已自动关闭，请先完成接口校验。' };
+    }
+    return { ok: true, account: acct };
+  }
+
+  function checkTestingSnapshot(payload, snap) {
+    if (!snap || !isPlainObject(payload) || !Array.isArray(payload.data)) {
+      return { ok: false, reason: '账号列表状态待刷新，测试弹窗已自动关闭，请重新核对确认后再发起测试。' };
+    }
+    const latest = payload.data.find(item => isPlainObject(item) && String(item.id) === snap.id);
+    if (!latest) {
+      return { ok: false, reason: '该收款账号已不存在或已归档，测试弹窗已自动关闭，请重新核对列表。' };
+    }
+    const latestMode = latest.gateway_mode === 'platform' ? 'platform' : 'self';
+    const latestType = String(latest.trade_type || '');
+    const latestAddr = String(latest.address || '');
+    const latestEndpoint = latestMode === 'platform' ? '' : String(latest.endpoint || '');
+    if (
+      latestMode !== snap.gateway_mode ||
+      latestType !== snap.trade_type ||
+      latestAddr !== snap.address ||
+      latestEndpoint !== snap.endpoint
+    ) {
+      return { ok: false, reason: '该账号的收款地址或网关配置已变更，测试弹窗已自动关闭，请重新核对确认后再发起测试。' };
+    }
+    return canTestAccount(latest, payload);
+  }
+
+  function closeStaleTestDialog(reason = '') {
+    if (!testDialog || (!testDialog.open && !testingSnapshot && !testingAccount)) return false;
+    if (testDialog.open) {
+      testDialog.close();
+    } else {
+      testingAccount = null;
+      testingSnapshot = null;
+    }
+    if (reason) message(reason, 'warn');
+    return true;
+  }
+
+  function syncTestPresetVisuals() {
+    if (!testForm || !testAmountInput) return;
+    const raw = testAmountInput.value.trim();
+    const num = Number(raw);
+    for (const chip of testForm.querySelectorAll('[data-test-amount]')) {
+      const targetNum = Number(chip.dataset.testAmount);
+      chip.classList.toggle('is-active', raw !== '' && Number.isFinite(num) && Math.abs(num - targetNum) < 0.0001);
+    }
+  }
+
+  function openTestDialog(account) {
+    if (!account || savingInFlight || actionInFlight || pendingRefresh) return;
+    if (!testDialog || !testForm || !testAmountInput) return;
+    const snap = buildTestingSnapshot(account, listRevision);
+    const check = checkTestingSnapshot(lastListPayload, snap);
+    if (!check.ok) {
+      closeStaleTestDialog(check.reason);
+      return;
+    }
+    const freshAccount = check.account || account;
+    testingAccount = freshAccount;
+    testingSnapshot = snap;
+    testForm.reset();
+    $('bep-test-error').textContent = '';
+
+    const isPlatform = freshAccount.gateway_mode === 'platform';
+    const coin = coinKind(freshAccount.trade_type);
+    const targetBox = $('bep-test-target');
+    const head = node('div', '', 'bep-test-acct-head');
+    head.append(node('span', freshAccount.name || networkName(freshAccount.trade_type), 'bep-test-acct-name'));
+
+    const tags = node('div', '', 'bep-card-tags');
+    tags.append(
+      node('span', networkName(freshAccount.trade_type), 'bep-mini-tag ' + (coin === 'USDC' ? 'is-chain-usdc' : 'is-chain-usdt')),
+      node('span', isPlatform ? '平台托管' : '自有网关', 'bep-mini-tag ' + (isPlatform ? 'is-platform' : 'is-self'))
+    );
+    head.append(tags);
+
+    const addrLine = node(
+      'div',
+      freshAccount.address ? `收款钱包：${freshAccount.address}` : '收款钱包：由自有网关钱包池自动分配',
+      'bep-test-acct-addr'
+    );
+    targetBox.replaceChildren(head, addrLine);
+
+    testAmountInput.disabled = false;
+    testAmountInput.value = '1.00';
+    syncTestPresetVisuals();
+    $('bep-test-submit').disabled = false;
+    testDialog.showModal();
   }
 
   function edit(account = null) {
@@ -321,28 +594,31 @@
     }
     syncModeUI();
     form.querySelector('[type=submit]').disabled = false;
-    $('bep-title').textContent = account ? '编辑网关' : '添加网关';
+    $('bep-title').textContent = account ? '编辑收款账号' : '添加收款账号';
     dialog.showModal();
   }
 
   function lockPageButtons(addTitle) {
     $('bep-add').disabled = true;
     $('bep-add').title = addTitle;
-    for (const btn of $('bep-accounts').querySelectorAll('button')) {
+    for (const btn of $('bep-accounts').querySelectorAll('button:not([data-no-lock])')) {
       btn.disabled = true;
       btn.dataset.locked = '1';
     }
   }
 
   function lockPageForSaving() {
+    closeStaleTestDialog('正在保存网关配置，原测试弹窗已自动关闭，请待同步完成后重新确认。');
     lockPageButtons('正在保存网关配置，请等待保存结果返回后再操作');
   }
 
   function lockPageForAction() {
+    closeStaleTestDialog();
     lockPageButtons('正在执行账号操作，请等待服务端回执与列表同步完成后再操作');
   }
 
   function beginPendingRefreshUI(ctx) {
+    closeStaleTestDialog('账号列表正在同步最新状态，原测试弹窗已自动关闭，请待同步完成后重新核对。');
     const stateCtx = ctx || pendingRefresh || { kind: 'save' };
     renderPendingRefreshHeader(false, stateCtx.kind);
     const existingRetry = $('bep-retry-list');
@@ -350,7 +626,7 @@
     if (stateCtx.kind === 'action' && $('bep-accounts').querySelector('.collection-card')) {
       markExistingCardsStale(stateCtx, false);
     } else {
-      for (const btn of $('bep-accounts').querySelectorAll('button')) {
+      for (const btn of $('bep-accounts').querySelectorAll('button:not([data-no-lock])')) {
         btn.disabled = true;
         btn.dataset.locked = '1';
       }
@@ -365,7 +641,7 @@
           p.textContent = '正在仅通过只读请求读取最新账号列表核对保存结果（服务端保存结果未确认），请勿重复点击添加或再次提交…';
         }
       }
-      message('正在核对保存结果（保存请求未收到明确回执，结果未确认），请稍候，请勿重复添加…');
+      message('正在核对保存结果（保存请求未收到明确回执，结果未确认），请稍候，请勿重复添加…', 'warn');
     }
   }
 
@@ -433,16 +709,15 @@
           ? '正在核对保存结果与名额用量，结果未确认，请稍候（请勿重复添加）'
           : '正在刷新账号列表与名额用量，请稍候'));
 
-    const planEl = $('bep-plan');
-    planEl.className = 'collection-notice warn';
+    let planFullText;
     if (isFailure) {
-      planEl.textContent = isAction
+      planFullText = isAction
         ? '账号状态与名额用量待刷新：最新校验、启用与默认收款状态读取失败，请点击下方“重新加载账号列表”同步最新状态后再继续操作。'
         : (isUncertain
           ? '保存结果待核对 · 名额用量待刷新：保存请求未收到明确回执，结果未确认，请点击下方“重新加载账号列表”核对是否已保存（请勿重复添加）。'
           : '配置已保存 · 名额用量待刷新：最新已保存与已启用账号计数尚未同步，请点击下方“重新加载账号列表”刷新确认后再继续操作（请勿重复添加）。');
     } else {
-      planEl.textContent = isInFlight
+      planFullText = isInFlight
         ? '正在保存配置 · 名额用量待刷新：正在同步最新已保存与已启用账号计数，请稍候（请勿重复添加）…'
         : (isAction
           ? '账号状态与名额用量待刷新：正在同步最新校验、启用与默认收款状态，请稍候…'
@@ -451,17 +726,25 @@
             : '配置已保存 · 名额用量待刷新：正在同步最新已保存与已启用账号计数，请稍候（请勿重复添加）…'));
     }
 
+    renderKpiCard($('bep-plan'), {
+      label: '权益与名额',
+      pillText: isFailure ? '待刷新' : '同步中',
+      pillTone: 'is-warn',
+      valueText: isUncertain ? '保存结果待核对' : '名额用量待刷新',
+      subText: isFailure ? '请点击下方重新加载列表' : '正在同步最新计数…',
+      cardTone: 'is-warn',
+      srText: planFullText,
+    });
+
     const platformOpen = Boolean(platform.enabled && platform.networks.length > 0);
-    const banner = $('bep-platform-banner');
-    banner.hidden = false;
-    banner.className = 'collection-notice warn';
+    let bannerFullText;
     if (isFailure) {
       const actionHint = isAction
         ? '最新网关校验、启用及默认路由状态尚未同步，新增与依赖校验的操作已暂时锁定；请点击下方“重新加载账号列表”恢复最新列表。'
         : (isUncertain
           ? '刚提交的网关配置保存结果待核对（结果未确认），新增入口已暂时锁定；请点击下方“重新加载账号列表”核对最新列表与名额，切勿重复提交。'
           : '刚保存的网关配置已写入服务端，新增入口已暂时锁定；请点击下方“重新加载账号列表”恢复最新列表与名额，切勿重复提交。');
-      banner.textContent = platformOpen
+      bannerFullText = platformOpen
         ? `平台托管网关已开放（支持 ${platform.networks.length} 种币种与网络）：${actionHint}`
         : `平台统一托管网关当前未开放或已暂停：${actionHint}`;
     } else {
@@ -472,32 +755,58 @@
           : (isUncertain
             ? '正在核对保存结果并读取最新账号列表（结果未确认），新增入口已暂时锁定，请稍候…'
             : '刚保存的网关配置正在同步列表，新增入口已暂时锁定，请稍候…'));
-      banner.textContent = platformOpen
+      bannerFullText = platformOpen
         ? `平台托管网关已开放（支持 ${platform.networks.length} 种币种与网络）：${syncHint}`
         : `平台统一托管网关当前未开放或已暂停：${syncHint}`;
     }
+
+    renderKpiCard($('bep-platform-banner'), {
+      label: '平台托管网关',
+      pillText: '入口已锁定',
+      pillTone: 'is-warn',
+      valueText: platformOpen ? `${platform.networks.length} 链开放` : '暂未开放',
+      subText: isFailure ? '状态待重新加载确认' : '等待列表同步完成…',
+      cardTone: 'is-warn',
+      srText: bannerFullText,
+    });
+
+    renderKpiCard($('bep-route-summary'), {
+      label: '默认收款路由',
+      pillText: isFailure ? '待恢复' : '同步中',
+      pillTone: 'is-warn',
+      valueText: '路由状态待确认',
+      subText: '请勿重复点击添加或提交',
+      cardTone: 'is-warn',
+    });
+
+    renderStatusAlert(planFullText, 'warn');
   }
 
   function markExistingCardsStale(ctx, isFailure = true) {
     const cleanSummary = String(ctx?.summaryMsg || '操作已返回').replace(/[。；]+$/, '');
     for (const card of $('bep-accounts').querySelectorAll('.collection-card')) {
+      card.classList.remove('is-default-card');
       card.classList.add('is-stale');
+      for (const defTag of card.querySelectorAll('.bep-mini-tag.is-default')) {
+        defTag.classList.remove('is-default');
+        defTag.classList.add('is-stale-tag');
+        defTag.textContent = '默认状态待确认';
+      }
       const badge = card.querySelector('.collection-badge');
       if (badge) {
         badge.className = 'collection-badge error';
         badge.textContent = '状态待刷新';
       }
-      for (const row of card.querySelectorAll('dl > div')) {
-        const dt = row.querySelector('dt');
-        const dd = row.querySelector('dd');
-        if (!dt || !dd) continue;
-        if (dt.textContent === '使用状态') {
-          dd.textContent = isFailure
-            ? '状态待刷新（请重新加载账号列表确认最新校验与收款状态）'
-            : '状态待刷新（正在同步最新校验与收款状态…）';
-        } else if (dt.textContent === '接口校验') {
-          dd.textContent = '状态待刷新';
-        }
+      const statusDd = card.querySelector('[data-meta="status"]');
+      if (statusDd) {
+        statusDd.className = 'is-status-warn';
+        statusDd.textContent = isFailure
+          ? '状态待刷新（请重新加载账号列表确认最新校验与收款状态）'
+          : '状态待刷新（正在同步最新校验与收款状态…）';
+      }
+      const verifyDd = card.querySelector('[data-meta="verify"]');
+      if (verifyDd) {
+        verifyDd.textContent = '状态待刷新';
       }
       for (const oldStale of card.querySelectorAll('[data-stale-alert]')) oldStale.remove();
       const alertNode = node(
@@ -511,7 +820,7 @@
       const actionsBox = card.querySelector('.collection-actions');
       if (actionsBox) card.insertBefore(alertNode, actionsBox);
       else card.append(alertNode);
-      for (const btn of card.querySelectorAll('button')) {
+      for (const btn of card.querySelectorAll('button:not([data-no-lock])')) {
         btn.disabled = true;
         btn.dataset.locked = '1';
         btn.title = isFailure
@@ -522,6 +831,7 @@
   }
 
   function renderPendingRefreshFailure(ctx, err) {
+    closeStaleTestDialog();
     const stateCtx = ctx || { kind: 'save', summaryMsg: '配置已保存', actionSucceeded: true, hadFailure: true };
     stateCtx.hadFailure = true;
     pendingRefresh = stateCtx;
@@ -538,7 +848,7 @@
         `${cleanSummary}。随后读取最新账号列表失败` +
         (err?.message ? `（${err.message}）` : '') +
         '，服务端校验、启用或默认路由状态可能已变更。旧卡片已标记为待刷新并锁定操作，请点击下方按钮仅重新读取最新账号列表。';
-      message(`${cleanSummary}；且账号列表刷新失败${reason}。旧卡片已标为待刷新，请点击“重新加载账号列表”同步最新状态。`);
+      message(`${cleanSummary}；且账号列表刷新失败${reason}。旧卡片已标为待刷新，请点击“重新加载账号列表”同步最新状态。`, 'warn');
     } else if (stateCtx.kind === 'save-uncertain') {
       if (stateCtx.retryAttempted) {
         headingText = '保存结果待核对，列表核对读取失败';
@@ -546,14 +856,14 @@
           '此前保存请求未收到明确回执，服务端保存结果仍未确认' +
           (err?.message ? `；本次读取最新账号列表失败（${err.message}）` : '') +
           '。请勿重复点击添加或再次提交，点击下方按钮仅重新读取最新账号列表继续核对。';
-        message(`保存结果仍未确认，且读取账号列表失败${reason}；请勿重复添加，点击“重新加载账号列表”继续核对是否已保存。`);
+        message(`保存结果仍未确认，且读取账号列表失败${reason}；请勿重复添加，点击“重新加载账号列表”继续核对是否已保存。`, 'warn');
       } else {
         headingText = '保存结果待核对，账号列表刷新待执行';
         bodyText =
           '保存请求未收到明确回执' +
           (err?.message ? `（${err.message}）` : '') +
           '，服务端保存结果未确认。请勿重复点击添加或再次提交，点击下方按钮仅重新读取最新账号列表核对结果。';
-        message(`保存请求未收到明确回执${reason}，结果未确认，请勿重复添加；请点击“重新加载账号列表”核对是否已保存。`);
+        message(`保存请求未收到明确回执${reason}，结果未确认，请勿重复添加；请点击“重新加载账号列表”核对是否已保存。`, 'warn');
       }
     } else {
       const confirmedMsg = String(stateCtx.summaryMsg || '配置已保存').replace(/[。；]+$/, '');
@@ -562,12 +872,12 @@
         `服务端已完成保存（${confirmedMsg}），请勿再次点击添加或重复提交。` +
         (err?.message ? `列表刷新失败原因：${err.message}。` : '') +
         '点击下方按钮仅重新读取最新账号列表，恢复后可直接校验接口或发起测试收款。';
-      message(`${confirmedMsg}；但账号列表刷新失败${reason}。配置已保存成功，请勿重复添加，点击“重新加载账号列表”即可恢复并继续操作。`);
+      message(`${confirmedMsg}；但账号列表刷新失败${reason}。配置已保存成功，请勿重复添加，点击“重新加载账号列表”即可恢复并继续操作。`, 'warn');
     }
 
     const box = node('div', '', 'collection-empty bep-refresh-recovery');
-    box.append(node('h2', headingText), node('p', bodyText));
-    const retryBtn = node('button', '重新加载账号列表', 'btn btn-primary');
+    box.replaceChildren(node('h2', headingText), node('p', bodyText));
+    const retryBtn = node('button', '重新加载账号列表', 'bep-btn bep-btn-primary');
     retryBtn.type = 'button';
     retryBtn.id = 'bep-retry-list';
     retryBtn.onclick = async () => {
@@ -602,15 +912,31 @@
   }
 
   function loadError(e) {
+    closeStaleTestDialog();
     if (pendingRefresh) {
       pendingRefresh.hadFailure = true;
       renderPendingRefreshFailure(pendingRefresh, e);
       return;
     }
-    message(e.message);
+    message(e.message, 'warn');
     if (!loaded) {
-      $('bep-plan').textContent = '权益与名额读取失败，请重试；恢复前不能新增网关。';
-      $('bep-accounts').replaceChildren(button('重新加载', () => accounts().catch(loadError)));
+      const failText = '权益与名额读取失败，请重试；恢复前不能新增收款账号。';
+      renderKpiCard($('bep-plan'), {
+        label: '权益与名额',
+        pillText: '读取失败',
+        pillTone: 'is-danger',
+        valueText: '暂不可用',
+        subText: '恢复前不可新增账号',
+        cardTone: 'is-danger',
+        srText: failText,
+      });
+      renderStatusAlert(failText, 'danger');
+      const emptyBox = node('div', '', 'collection-empty');
+      emptyBox.replaceChildren(
+        node('p', '收款账号列表读取失败，请点击下方按钮重试。'),
+        button('重新加载', () => accounts().catch(loadError), false, '', 'bep-btn-primary')
+      );
+      $('bep-accounts').replaceChildren(emptyBox);
     }
   }
 
@@ -625,8 +951,8 @@
     const freeLimit = Math.max(0, Number(plan.free_limit) || 0);
     const headerDesc = $('bep-header-desc');
     if (headerDesc) {
-      headerDesc.textContent = '客户付款链上直达你的钱包，平台绝不代收。可选用平台统一托管网关（仅填本人收款地址）或接入自有 HTTPS BEpusdt 网关；每个币种与网络均需先测试到账，再启用并设为默认收款。' +
-        (freeLimit > 0 ? '站点免费名额内的账号不占用支付宝、微信等其他付费通道名额。' : '');
+      headerDesc.textContent = '支持平台托管（免搭网关）与自有 BEpusdt 双模式，资金直达本人钱包。' +
+        (freeLimit > 0 ? '免费名额不占其他通道配额。' : '');
     }
     const eligible = plan.eligible !== false;
     const ineligibleReason = (typeof plan.ineligible_reason === 'string' && plan.ineligible_reason.trim())
@@ -644,6 +970,8 @@
       : { enabled: false, networks: [] };
 
     const list = Array.isArray(r.data) ? r.data : [];
+    if ($('bep-tab-count')) $('bep-tab-count').textContent = String(list.length);
+
     const selfService = Boolean(plan.self_service);
     const planLimit = Math.max(0, Number(plan.limit) || 0);
     const bepEnabledCount = list.filter(item => Boolean(Number(item.status))).length;
@@ -699,6 +1027,8 @@
     const atEnableQuota = hasExplicitEnableLimit
       ? (!active || bepEnabled >= enableLimit)
       : (planLimit > 0 && minPossibleEnabled >= planLimit);
+    const shownSavedCount = hasExplicitSaveLimit ? bepSaved : totalSaved;
+    const shownSaveLimit = hasExplicitSaveLimit ? saveLimit : planLimit;
     const atSaveQuota = hasExplicitSaveLimit
       ? (bepSaved >= saveLimit)
       : ((Number(plan.used) || 0) >= planLimit);
@@ -706,13 +1036,28 @@
     const platformOpen = platform.enabled && platform.networks.length > 0;
     const noNetworkNote = !networks.length ? ' 尚未开放币种与网络，请联系管理员更新收款模板。' : '';
 
+    // Build complete semantic plan text & compact KPI display
+    let planFullText = '';
+    let planPillText = '';
+    let planPillTone = 'is-ok';
+    let planValText = '';
+    let planSubText = '';
+    let planNoteText = '';
+    let planProgress = 0;
+    let planMeterTone = '';
+    let planCardTone = '';
+
     if (!eligible) {
-      $('bep-plan').className = 'collection-notice warn';
-      $('bep-plan').textContent = freeLimit > 0
+      planFullText = freeLimit > 0
         ? `当前账号暂不可配置稳定币收款：${ineligibleReason}。站点已为合格商户提供 ${freeLimit} 个免费稳定币账号名额（无需购买套餐）；完成审核或实名要求后即可使用，当前仍可查看历史记录、停用、取消默认或归档已有账号。`
         : `当前账号暂不可配置稳定币收款：${ineligibleReason}。请先完成账户审核或实名要求；当前仍可查看历史记录、停用、取消默认或归档已有账号。`;
+      planPillText = '资格待完成';
+      planPillTone = 'is-warn';
+      planValText = ineligibleReason;
+      planSubText = freeLimit > 0 ? `合格后享 ${freeLimit} 个免费名额` : '完成后可配置收款';
+      planProgress = 0;
+      planCardTone = 'is-warn';
     } else if (freeLimit > 0) {
-      $('bep-plan').className = overEnabledLimit ? 'collection-notice warn' : 'collection-notice';
       let freeHeader;
       if (!planActive) {
         freeHeader = `站点稳定币免费权益已开启（${plan.name || '默认套餐'}${plan.endtime ? ' · 原付费套餐已到期，不影响稳定币免费收款' : ' · 无需购买套餐'}） · 独立免费名额 ${freeLimit} 个（平台托管与自有网关共用） · 当前已启用 ${bepEnabled} / ${enableLimit}，已保存 ${bepSaved} / ${saveLimit} 个。`;
@@ -721,15 +1066,31 @@
       } else {
         freeHeader = `站点稳定币免费权益已开启（当前套餐：${plan.name} · 有效期 ${plan.endtime || '永久'}） · 独立免费名额 ${freeLimit} 个（平台托管与自有网关共用） · 当前已启用 ${bepEnabled} / ${enableLimit}，已保存 ${bepSaved} / ${saveLimit} 个。`;
       }
-      const freeNote = planActive && planRawLimit > freeLimit && planSelfService
+      const isHybridSharedPlan = Boolean(planActive && planRawLimit > freeLimit && planSelfService);
+      const freeNote = isHybridSharedPlan
         ? ` 前 ${freeLimit} 个免费账号不占用支付宝、微信等其他付费通道名额（仅超出免费名额的部分计入套餐共享总数），更高套餐上限完整保留；请先测试到账再启用收款。`
         : ' 免费账号不占用支付宝、微信等其他付费通道名额；请先完成测试到账再启用并设为默认收款。';
       const freeOverNote = overEnabledLimit
         ? ` 当前已启用账号数超出可用上限（${bepEnabled} / ${enableLimit}），超限，暂停收款；请停用多余账号至不超过 ${enableLimit} 个后自动恢复。`
         : '';
-      $('bep-plan').textContent = freeHeader + freeNote + freeOverNote + noNetworkNote;
+      planFullText = freeHeader + freeNote + freeOverNote + noNetworkNote;
+
+      if (isHybridSharedPlan) {
+        planNoteText = `前 ${freeLimit} 个免费账号不占支付宝/微信等付费通道名额，仅超出免费名额的部分计入套餐共享总数（套餐上限 ${planRawLimit} 个）。`;
+      } else if (planActive && planRawLimit > freeLimit) {
+        planNoteText = `含前 ${freeLimit} 个站点免费名额，套餐更高上限（${planRawLimit} 个）完整保留。`;
+      } else if (planActive && planSelfService) {
+        planNoteText = `独立享有 ${freeLimit} 个免费名额，不占用支付宝/微信等套餐共享通道名额。`;
+      }
+
+      planPillText = overEnabledLimit ? '超限暂停' : (planActive && planRawLimit > freeLimit ? `免费 ${freeLimit} + 套餐` : `免费名额 ${freeLimit}`);
+      planPillTone = overEnabledLimit ? 'is-danger' : 'is-ok';
+      planValText = `已启用 ${bepEnabled} / ${enableLimit}`;
+      planSubText = `已保存 ${bepSaved} / ${saveLimit}`;
+      planProgress = enableLimit > 0 ? Math.round((bepEnabled / enableLimit) * 100) : 0;
+      planMeterTone = overEnabledLimit ? 'is-danger' : (bepEnabled > 0 ? 'is-ok' : '');
+      planCardTone = overEnabledLimit ? 'is-danger' : '';
     } else {
-      $('bep-plan').className = (active && overEnabledLimit) ? 'collection-notice warn' : 'collection-notice';
       let quotaSummary;
       if (!selfService) {
         quotaSummary = `已启用 ${knownEnabledCount} / 限额 ${planLimit}（已保存 ${totalSaved} 个账号）。`;
@@ -749,11 +1110,33 @@
           ? ` 其他自助通道另有已保存账号（${otherSavedCount} 个），请确认跨通道合计已启用不超过 ${planLimit} 个（超限将暂停收款）。`
           : ` 请确认跨通道合计已启用账号数不超过 ${planLimit} 个（超限将暂停收款）。`;
       }
-      $('bep-plan').textContent = `${plan.name || '默认套餐'} · ${plan.active ? '使用中' : '未开通或已到期'} · 有效期 ${plan.endtime || '未开通'} · ${quotaSummary}` +
+      planFullText = `${plan.name || '默认套餐'} · ${plan.active ? '使用中' : '未开通或已到期'} · 有效期 ${plan.endtime || '未开通'} · ${quotaSummary}` +
         quotaNotice +
         noNetworkNote +
         (plan.active ? '' : ' 可查看历史记录、停用或归档，请前往“我的套餐”购买或续期。');
+
+      const shownUsed = knownEnabledCount !== null ? knownEnabledCount : bepEnabledCount;
+      planPillText = !plan.active ? '未开通/已到期' : (overEnabledLimit ? '超限暂停' : (plan.name || '套餐使用中'));
+      planPillTone = !plan.active ? 'is-warn' : (overEnabledLimit ? 'is-danger' : 'is-ok');
+      planValText = `已启用 ${shownUsed} / ${planLimit}`;
+      planSubText = selfService ? `共享已存 ${totalSaved} / ${planLimit}` : `已保存 ${totalSaved} 个`;
+      planProgress = planLimit > 0 ? Math.round((shownUsed / planLimit) * 100) : 0;
+      planMeterTone = overEnabledLimit ? 'is-danger' : (plan.active && shownUsed > 0 ? 'is-ok' : '');
+      planCardTone = overEnabledLimit ? 'is-danger' : (!plan.active ? 'is-warn' : '');
     }
+
+    renderKpiCard($('bep-plan'), {
+      label: '权益与名额',
+      pillText: planPillText,
+      pillTone: planPillTone,
+      valueText: planValText,
+      subText: planSubText,
+      noteText: planNoteText,
+      progress: planProgress,
+      meterTone: planMeterTone,
+      cardTone: planCardTone,
+      srText: planFullText,
+    });
 
     const displayQuotaLimit = freeLimit > 0 ? enableLimit : planLimit;
     const overBannerDesc = knownEnabledCount !== null
@@ -777,63 +1160,177 @@
       Boolean(Number(item.status)) &&
       !networks.some(n => n.type === item.trade_type)
     );
+    const hasEnabledPausedPlatform = list.some(item =>
+      item.gateway_mode === 'platform' &&
+      Boolean(Number(item.status)) &&
+      !isAccountPlatformReady(item, networks, r.platform)
+    );
+    const saveQuotaDetail = (freeLimit > 0 && planActive && planSelfService && planRawLimit > freeLimit && saveLimit < planRawLimit)
+      ? `（${shownSavedCount} / ${shownSaveLimit}，含站点免费名额 ${freeLimit} 个及套餐剩余共享名额）`
+      : `（${shownSavedCount} / ${shownSaveLimit}）`;
+    const saveQuotaAlertText = `当前已保存账号数已达上限${saveQuotaDetail}，如需继续新增请先停用并归档闲置账号。`;
+    const saveQuotaSuffix = atSaveQuota ? ` 同时${saveQuotaAlertText}` : '';
 
-    const banner = $('bep-platform-banner');
-    banner.hidden = false;
+    let bannerFullText = '';
     if (!eligible) {
-      banner.className = 'collection-notice';
-      banner.textContent = platformOpen
+      bannerFullText = platformOpen
         ? `站点平台托管网关已开放（支持 ${platform.networks.length} 种币种与网络）：当前账号因「${ineligibleReason}」暂不可新增或启用网关；完成账户审核与实名要求后，即可选用平台托管模式（仅填本人收款地址）或接入自有 HTTPS BEpusdt 网关。`
         : `站点平台统一托管网关当前未开放或已暂停：当前账号因「${ineligibleReason}」暂不可新增或启用网关；完成账户审核与实名要求后，可接入自有 HTTPS BEpusdt 网关独立收款。`;
     } else if (!active) {
-      banner.className = 'collection-notice';
-      banner.textContent = platformOpen
+      bannerFullText = platformOpen
         ? `站点平台托管网关已开放（支持 ${platform.networks.length} 种币种与网络）：当前套餐未开通或已到期，前往“我的套餐”开通或续期后，即可选用平台托管模式（仅填本人收款地址）或接入自有 HTTPS BEpusdt 网关。`
         : '站点平台统一托管网关当前未开放或已暂停；当前套餐未开通或已到期，前往“我的套餐”开通或续期后可接入自有 HTTPS BEpusdt 网关独立收款。';
     } else if (!networks.length) {
-      banner.className = 'collection-notice';
-      banner.textContent = '站点或当前用户组尚未开放可用的稳定币网络与直收模板，暂不可新增网关账号；请联系管理员检查收款模板配置。';
+      bannerFullText = '站点或当前用户组尚未开放可用的稳定币网络与直收模板，暂不可新增网关账号；请联系管理员检查收款模板配置。' + saveQuotaSuffix;
     } else if (overEnabledLimit) {
-      banner.className = 'collection-notice warn';
       const hostPrefix = platformOpen
         ? `平台托管网关已开放（支持 ${platform.networks.length} 种币种与网络）：`
         : '平台统一托管网关当前未开放或已暂停：';
       const saveFullNote = atSaveQuota
-        ? `当前已保存账号数量也已达上限（${bepSaved} / ${saveLimit}），如需继续新增请先停用并归档闲置账号。`
+        ? `当前已保存账号数也已达上限${saveQuotaDetail}，如需继续新增请先停用并归档闲置账号。`
         : '';
       if (hasReverifyTestedSelf) {
-        banner.textContent =
+        bannerFullText =
           `${hostPrefix}当前稳定币收款已暂停，需同时满足两项条件后恢复：① 已启用账号数超限（${overBannerDesc}），请先停用超额已启用账号至不超过 ${displayQuotaLimit} 个；` +
           `② 待重新校验接口的自有网关账号需点击「校验接口」通过验证（原有测试到账记录仍有效，无需再次转账测试）。${saveFullNote}`;
       } else {
-        banner.textContent =
+        bannerFullText =
           `${hostPrefix}当前已启用账号数超出可用上限（${overBannerDesc}），稳定币收款已暂停；请先停用多余的已启用账号至不超过 ${displayQuotaLimit} 个后自动恢复收款。${saveFullNote}`;
       }
     } else if (atSaveQuota) {
       if (hasEnabledReverifyTestedSelf || hasEnabledClosedSelf) {
-        banner.className = 'collection-notice warn';
         const selfIssue = hasEnabledReverifyTestedSelf
           ? '列表中有待重新校验接口的自有网关账号（原有测试到账记录仍有效，无需再次转账测试，重新校验接口通过即可恢复收款）'
           : '部分自有网关账号所属支付方式已关闭并暂停收款';
-        banner.textContent = platformOpen
-          ? `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：当前已保存账号数量已达上限（${bepSaved} / ${saveLimit}），归档闲置账号后可继续新增；${selfIssue}。`
-          : `平台统一托管网关当前未开放或已暂停；${selfIssue}，当前已保存账号数量已达上限（${bepSaved} / ${saveLimit}），归档闲置账号后可继续新增。`;
+        bannerFullText = platformOpen
+          ? `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：${saveQuotaAlertText}${selfIssue}。`
+          : `平台统一托管网关当前未开放或已暂停；${selfIssue}。${saveQuotaAlertText}`;
       } else {
-        banner.className = platformOpen ? 'collection-notice good' : 'collection-notice';
-        banner.textContent = platformOpen
-          ? `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：当前已保存账号数量已达上限（${bepSaved} / ${saveLimit}），归档闲置账号后可继续新增平台托管或自有 BEpusdt 网关。`
-          : `平台统一托管网关当前未开放或已暂停；自有 HTTPS BEpusdt 网关不受托管暂停影响（完成校验与到账测试并设为默认后可独立收款），当前已保存账号数量已达上限（${bepSaved} / ${saveLimit}），归档闲置账号后可继续新增。`;
+        bannerFullText = platformOpen
+          ? `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：${saveQuotaAlertText}`
+          : `平台统一托管网关当前未开放或已暂停；自有 HTTPS BEpusdt 网关不受托管暂停影响（完成校验与到账测试并设为默认后可独立收款）。${saveQuotaAlertText}`;
       }
     } else if (platformOpen) {
-      banner.className = 'collection-notice good';
-      banner.textContent = `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：点击“＋ 添加网关”默认优先展示平台托管模式，只需选择网络并填写你本人的收款地址即可直收；也可随时选择接入自有 BEpusdt 网关。` +
+      bannerFullText = `平台托管网关可用（已开放 ${platform.networks.length} 种币种与网络）：点击“＋ 添加收款账号”默认优先展示平台托管模式，只需选择网络并填写你本人的收款地址即可直收；也可随时选择接入自有 BEpusdt 网关。` +
         (hasEnabledReverifyTestedSelf ? '（注意：列表中待重新校验接口的已测自有账号无需再次转账，重新校验接口通过即可恢复。）' : '');
     } else {
-      banner.className = hasEnabledReverifyTestedSelf ? 'collection-notice warn' : 'collection-notice';
-      banner.textContent = hasEnabledReverifyTestedSelf
+      bannerFullText = hasEnabledReverifyTestedSelf
         ? '平台统一托管网关当前未开放或已暂停；你仍可添加自有 HTTPS BEpusdt 网关（列表中待重新校验接口的已测自有账号暂不能收款，原测试到账仍有效，无需再次转账，重新校验通过即可恢复）。'
         : '平台统一托管网关当前未开放或已暂停；你仍可正常添加和使用自有 HTTPS BEpusdt 网关独立收款。';
     }
+
+    renderKpiCard($('bep-platform-banner'), {
+      label: '平台托管网关',
+      pillText: platformOpen ? '运行中' : '已暂停',
+      pillTone: platformOpen ? 'is-ok' : 'is-warn',
+      pulse: platformOpen,
+      valueText: platformOpen ? `${platform.networks.length} 链开放` : '托管未开放',
+      subText: platformOpen ? '免搭网关直收 · 支持自有接入' : '可使用自有 HTTPS 网关独立收款',
+      srText: bannerFullText,
+    });
+
+    let defaultTotal = 0;
+    let defaultReady = 0;
+    let defaultUncertain = 0;
+    let defaultPaused = 0;
+    for (const item of list) {
+      if (!Boolean(item.default_id)) continue;
+      defaultTotal++;
+      const itemIsPlatform = item.gateway_mode === 'platform';
+      const itemTemplateReady = networks.some(n => n.type === item.trade_type);
+      const itemPlatformReady = itemIsPlatform ? isAccountPlatformReady(item, networks, r.platform) : true;
+      const itemIsEnabled = Boolean(Number(item.status));
+      const itemIsVerified = itemIsPlatform ? itemPlatformReady : Boolean(item.verified_at);
+      const itemIsTested = Boolean(item.tested_at);
+      const meetsKnownConditions = active && !overEnabledLimit && itemIsEnabled && itemTemplateReady && itemIsVerified && itemIsTested;
+      if (!meetsKnownConditions) {
+        defaultPaused++;
+      } else if (sharedQuotaUncertain) {
+        defaultUncertain++;
+      } else {
+        defaultReady++;
+      }
+    }
+
+    let routePillText = '待设默认';
+    let routePillTone = '';
+    let routeValText = '尚未设置默认';
+    let routeSubText = list.length ? '启用已测账号并设为默认后生效' : '添加账号并测试后启用设默认';
+    if (defaultTotal === 0) {
+      routePillText = '待设默认';
+      routePillTone = '';
+      routeValText = '尚未设置默认';
+      routeSubText = list.length ? '启用已测账号并设为默认后生效' : '添加账号并测试后启用设默认';
+    } else if (defaultUncertain > 0) {
+      routePillText = '待核对配额';
+      routePillTone = 'is-warn';
+      routeValText = '路由待核对';
+      routeSubText = defaultPaused > 0
+        ? `${defaultUncertain} 条待核对共享配额 · ${defaultPaused} 条暂停`
+        : '请核对跨通道共享启用配额未超限';
+    } else if (defaultReady > 0 && defaultPaused === 0) {
+      routePillText = '直达钱包';
+      routePillTone = 'is-ok';
+      routeValText = `${defaultReady} 条默认就绪`;
+      routeSubText = '已符合当前启用条件 · 绝不代收';
+    } else if (defaultReady > 0 && defaultPaused > 0) {
+      routePillText = '部分暂停';
+      routePillTone = 'is-warn';
+      routeValText = `${defaultReady} 就绪 / ${defaultPaused} 暂停`;
+      routeSubText = '就绪项符合当前条件 · 暂停项待恢复';
+    } else {
+      routePillText = '默认已暂停';
+      routePillTone = 'is-warn';
+      routeValText = '已设默认 · 暂停中';
+      routeSubText = '按卡片指引恢复后自动生效';
+    }
+
+    renderKpiCard($('bep-route-summary'), {
+      label: '默认收款路由',
+      pillText: routePillText,
+      pillTone: routePillTone,
+      valueText: routeValText,
+      subText: routeSubText,
+    });
+
+    // Consolidated single alert banner ONLY when abnormal/warning conditions exist
+    let consolidatedAlert = '';
+    let alertTone = 'warn';
+    if (!eligible) {
+      consolidatedAlert = planFullText;
+      alertTone = 'warn';
+    } else if (!active) {
+      consolidatedAlert = `${plan.name || '当前套餐'}未开通或已到期，新订单已暂停收款（在途回调照常）；请前往「我的套餐」开通或续期。`;
+      alertTone = 'warn';
+    } else if (!networks.length) {
+      consolidatedAlert = bannerFullText;
+      alertTone = 'danger';
+    } else if (overEnabledLimit) {
+      consolidatedAlert = bannerFullText;
+      alertTone = 'danger';
+    } else if (sharedQuotaUncertain) {
+      consolidatedAlert = (otherSavedCount > 0
+        ? `当前套餐跨通道共享启用限额 ${planLimit} 个（其他自助通道另有已保存账号 ${otherSavedCount} 个），请确认合计已启用不超过 ${planLimit} 个，超限将暂停收款。`
+        : `当前套餐跨通道共享启用限额 ${planLimit} 个，请确认跨通道合计已启用账号数未超限。`) + saveQuotaSuffix;
+      alertTone = 'warn';
+    } else if (hasEnabledReverifyTestedSelf) {
+      consolidatedAlert =
+        '列表中存在待重新校验接口的已启用自有网关账号：原有测试到账记录仍然有效，无需再次转账测试，点击对应卡片的「校验接口」通过后即可恢复收款。' +
+        saveQuotaSuffix;
+      alertTone = 'warn';
+    } else if (hasEnabledClosedSelf || hasEnabledPausedPlatform) {
+      consolidatedAlert = (hasEnabledPausedPlatform && !platformOpen
+        ? '平台统一托管网关当前已暂停，托管模式新订单已阻断（绝不降级或切钱包，在途回调照常）；自有 HTTPS BEpusdt 网关仍可独立收款。'
+        : '部分已启用账号所属的币种网络或托管通道当前已关闭，新订单已暂停（绝不降级或切换其他钱包），请查看下方卡片提示。') + saveQuotaSuffix;
+      alertTone = 'warn';
+    } else if (!platformOpen) {
+      consolidatedAlert = bannerFullText;
+      alertTone = 'warn';
+    } else if (atSaveQuota) {
+      consolidatedAlert = saveQuotaAlertText;
+      alertTone = 'warn';
+    }
+    renderStatusAlert(consolidatedAlert, alertTone);
 
     const inactiveTitle = !eligible ? ineligibleReason : '套餐未开通或已到期';
     $('bep-add').disabled = savingInFlight || Boolean(pendingRefresh) || !active || atSaveQuota || !networks.length;
@@ -850,24 +1347,27 @@
       let emptyText;
       if (!eligible) {
         emptyText = freeLimit > 0
-          ? `还没有网关账号。当前不可新增：${ineligibleReason}（请先完成账户审核或实名认证，站点免费名额无需购买套餐）。`
-          : `还没有网关账号。当前不可新增：${ineligibleReason}（请先完成账户审核或实名认证后再核对收款套餐）。`;
+          ? `还没有收款账号。当前不可新增：${ineligibleReason}（请先完成账户审核或实名认证，站点免费名额无需购买套餐）。`
+          : `还没有收款账号。当前不可新增：${ineligibleReason}（请先完成账户审核或实名认证后再核对收款套餐）。`;
       } else if (active) {
         emptyText = platformOpen
           ? (freeLimit > 0
-            ? `还没有网关账号。当前享有 ${enableLimit} 个稳定币名额（含站点免费名额 ${freeLimit} 个），点击右上角“＋ 添加网关”可直接选用平台托管网关（仅填本人钱包地址）或接入自有 BEpusdt 网关。`
-            : '还没有网关账号。点击右上角“＋ 添加网关”，可直接选用平台托管网关（仅填本人钱包地址），或接入自有 BEpusdt 网关。')
-          : '还没有网关账号。添加你自己的 HTTPS BEpusdt 地址和 Token 即可开始接入。';
+            ? `还没有收款账号。当前享有 ${enableLimit} 个稳定币名额（含站点免费名额 ${freeLimit} 个），点击右上角“＋ 添加收款账号”可直接选用平台托管网关（仅填本人钱包地址）或接入自有 BEpusdt 网关。`
+            : '还没有收款账号。点击右上角“＋ 添加收款账号”，可直接选用平台托管网关（仅填本人钱包地址），或接入自有 BEpusdt 网关。')
+          : '还没有收款账号。添加你自己的 HTTPS BEpusdt 地址和 Token 即可开始接入。';
       } else {
-        emptyText = '还没有网关账号。开通套餐后可选用平台托管网关或添加自己的 BEpusdt。';
+        emptyText = '还没有收款账号。开通套餐后可选用平台托管网关或添加自己的 BEpusdt。';
       }
       $('bep-accounts').append(node('p', emptyText, 'collection-empty'));
     }
 
     for (const a of list) {
       const isPlatform = a.gateway_mode === 'platform';
+      const coin = coinKind(a.trade_type);
+      const fullNetworkLabel = networkName(a.trade_type);
+      const shortChainLabel = chainShortName(a.trade_type);
       const templateReady = networks.some(n => n.type === a.trade_type);
-      const platformReady = isPlatform ? (templateReady && Boolean(a.platform_ready)) : true;
+      const platformReady = isPlatform ? isAccountPlatformReady(a, networks, r.platform) : true;
       const selfNetworkClosed = !isPlatform && !templateReady;
       const isEnabled = Boolean(Number(a.status));
       const isDefault = Boolean(a.default_id);
@@ -879,13 +1379,32 @@
       const isOverLimit = isEnabled && active && overEnabledLimit;
       const isQuotaUncertain = isEnabled && active && !overEnabledLimit && sharedQuotaUncertain;
 
-      const card = node('article', '', 'collection-card');
-      const top = node('div', '', 'collection-card-top');
-      const titleWrap = node('div', '', 'bep-card-title-wrap');
-      titleWrap.append(
-        node('h2', a.name),
-        node('span', isPlatform ? '平台托管网关' : '自有 BEpusdt 网关', 'bep-mode-pill' + (isPlatform ? '' : ' is-self'))
+      const card = node(
+        'article',
+        '',
+        'collection-card bep-card' + (isDefault && isEnabled && active && !isOverLimit && templateReady && isVerified && isTested ? ' is-default-card' : '')
       );
+      const top = node('div', '', 'collection-card-top');
+
+      const identity = node('div', '', 'bep-card-identity');
+      const avatar = node('div', '', 'bep-coin-avatar ' + (coin === 'USDC' ? 'is-usdc' : 'is-usdt'));
+      avatar.replaceChildren(
+        node('span', coin === 'USDC' ? '$' : '₮', 'bep-coin-sym'),
+        node('span', coin, 'bep-coin-code')
+      );
+      avatar.title = fullNetworkLabel;
+
+      const titleWrap = node('div', '', 'bep-card-title-wrap');
+      const tagsRow = node('div', '', 'bep-card-tags');
+      const chainTag = node('span', shortChainLabel, 'bep-mini-tag ' + (coin === 'USDC' ? 'is-chain-usdc' : 'is-chain-usdt'));
+      chainTag.title = `${fullNetworkLabel} (${a.trade_type})`;
+      const modeTag = node('span', isPlatform ? '平台托管' : '自有网关', 'bep-mini-tag ' + (isPlatform ? 'is-platform' : 'is-self'));
+      tagsRow.append(chainTag, modeTag);
+      if (isDefault) {
+        tagsRow.append(node('span', '默认收款', 'bep-mini-tag is-default'));
+      }
+      titleWrap.replaceChildren(node('h2', a.name || fullNetworkLabel), tagsRow);
+      identity.replaceChildren(avatar, titleWrap);
 
       let badgeText = '待校验';
       let badgeCls = 'collection-badge';
@@ -927,8 +1446,28 @@
       } else if (a.verified_at) {
         badgeText = '待测试到账';
       }
-      top.append(titleWrap, node('span', badgeText, badgeCls));
-      card.append(top);
+      top.replaceChildren(identity, node('span', badgeText, badgeCls));
+      card.replaceChildren(top);
+
+      // Address Block with Monospace & One-click Copy
+      const addrBox = node('div', '', 'bep-addr-box');
+      const addrMain = node('div', '', 'bep-addr-main');
+      addrMain.replaceChildren(node('span', '收款地址', 'bep-addr-label'));
+      if (a.address) {
+        const addrCode = node('code', formatMiddle(a.address, 10, 8), 'bep-addr-val');
+        addrCode.title = a.address;
+        addrMain.append(addrCode);
+        const copyBtn = node('button', '复制', 'bep-copy-btn');
+        copyBtn.type = 'button';
+        copyBtn.dataset.noLock = '1';
+        copyBtn.title = '复制完整收款钱包地址';
+        copyBtn.onclick = () => copyToClipboard(a.address, copyBtn);
+        addrBox.replaceChildren(addrMain, copyBtn);
+      } else {
+        addrMain.append(node('span', isPlatform ? '—' : '由自有网关钱包池分配', 'bep-addr-val is-pool'));
+        addrBox.replaceChildren(addrMain);
+      }
+      card.append(addrBox);
 
       const countLabel = knownEnabledCount !== null
         ? (freeLimit === 0 && selfService ? `跨通道合计已启用 ${knownEnabledCount} 个账号` : `当前已启用 ${knownEnabledCount} 个账号`)
@@ -936,6 +1475,7 @@
       const sharedHint = freeLimit === 0 && selfService ? '（含支付通道或支付宝收款）' : '';
 
       let usageStatus;
+      let statusToneCls = '';
       if (selfNetworkClosed) {
         usageStatus = '支付方式已关闭，暂停收款（不可新建单，旧单回调照常）' +
           (isEnabled ? (isOverLimit ? ' · 超限，暂停收款' : '') : ' · 已停用') +
@@ -946,6 +1486,7 @@
             ? ' · 已保留默认设置（重新开放后自动恢复）'
             : ' · 已保留默认设置（重新开放后恢复生效）';
         }
+        statusToneCls = 'is-status-danger';
       } else if (isPlatform && !platformReady) {
         usageStatus = '平台托管暂停或网络已关闭（不可新建单，旧单回调照常）' +
           (isEnabled ? (isOverLimit ? ' · 超限，暂停收款' : '') : ' · 已停用') +
@@ -953,6 +1494,7 @@
         if (isDefault) {
           usageStatus += !isTested ? ' · 已保留默认设置（恢复重测后生效）' : ' · 已保留默认设置（暂停中）';
         }
+        statusToneCls = 'is-status-danger';
       } else if (!isEnabled) {
         usageStatus = onlyNeedsReverify
           ? '已停用 · 待重新校验接口' + (active && atEnableQuota ? (overEnabledLimit ? '（启用数已超限）' : '（启用名额已满）') : '')
@@ -965,6 +1507,7 @@
               : ' · 已保留默认设置（重新校验并启用后生效）')
             : ' · 已保留默认设置（启用后生效）';
         }
+        statusToneCls = onlyNeedsReverify ? 'is-status-warn' : '';
       } else if (!active) {
         if (!eligible) {
           usageStatus = `${ineligibleReason}，已暂停收款` + (onlyNeedsReverify ? ' · 待重新校验接口' : '');
@@ -973,6 +1516,7 @@
           usageStatus = '套餐到期，已暂停收款' + (!isTested ? '（续期后需重新测试）' : (onlyNeedsReverify ? '（续期后需重新校验接口，无需再次转账）' : ''));
           if (isDefault) usageStatus += ' · 已保留默认设置（续期后生效）';
         }
+        statusToneCls = 'is-status-warn';
       } else if (onlyNeedsReverify) {
         usageStatus = '待重新校验接口，暂不能收款' + (isOverLimit ? ' · 超限，暂停收款' : '');
         if (isDefault) {
@@ -980,39 +1524,51 @@
             ? ' · 已保留默认设置（重新校验并停用超额账号后自动恢复）'
             : ' · 已保留默认设置（重新校验通过后自动恢复）';
         }
+        statusToneCls = 'is-status-danger';
       } else if (needsReverifyAndTest) {
         usageStatus = '待重新校验并测试，暂不能收款' + (isOverLimit ? ' · 超限，暂停收款' : '');
         if (isDefault) usageStatus += ' · 已保留默认设置（重测通过后生效）';
+        statusToneCls = 'is-status-danger';
       } else if (needsRetest) {
         usageStatus = '待重新测试，暂不能收款' + (isOverLimit ? ' · 超限，暂停收款' : '');
         if (isDefault) usageStatus += ' · 已保留默认设置（重测通过后生效）';
+        statusToneCls = 'is-status-danger';
       } else if (isOverLimit) {
         usageStatus = '超限，暂停收款';
         if (isDefault) usageStatus += ' · 已保留默认设置（停用超额账号后恢复）';
+        statusToneCls = 'is-status-danger';
       } else if (isQuotaUncertain) {
         usageStatus = '本页已启用（需确认跨通道共享启用数未超限）';
         if (isDefault) usageStatus += ' · 已设默认（未超限时生效）';
+        statusToneCls = 'is-status-warn';
       } else {
-        usageStatus = '已启用';
-        if (isDefault) usageStatus += ' · 默认收款';
+        usageStatus = '已启用' + (isDefault ? ' · 默认收款中' : '（未设为默认）');
+        statusToneCls = isDefault ? 'is-status-ok' : '';
       }
 
-      const dl = document.createElement('dl');
-      const entries = [
-        ['接入模式', isPlatform ? '平台托管网关' : '自有 BEpusdt 网关'],
-        ['币种与网络', networkName(a.trade_type)],
-        ['使用状态', usageStatus],
-        ['网关地址', isPlatform ? '平台统一托管网关' : (a.endpoint || '—')],
-        ['收款地址', isPlatform ? (a.address || '—') : (a.address || '网关自动分配')],
-        ['接口校验', isPlatform ? (platformReady ? '由平台统一校验' : '平台托管未就绪') : (a.verified_at || ((onlyNeedsReverify || needsReverifyAndTest) ? '待重新校验' : '—'))],
-        ['测试到账', a.tested_at || (isEnabled && !isTested ? '待重新测试' : '—')],
-        ['最近回调', a.last_callback],
-      ];
-      for (const [key, value] of entries) {
-        const row = document.createElement('div');
-        row.append(node('dt', key), node('dd', value));
+      const dl = node('dl', '', 'bep-meta-dl');
+      dl.replaceChildren();
+      const addMetaRow = (label, val, ddCls = '', dataKey = '', titleText = '') => {
+        const row = node('div', '', 'bep-meta-row');
+        const dd = node('dd', val ?? '—', ddCls);
+        if (dataKey) dd.dataset.meta = dataKey;
+        if (titleText) dd.title = titleText;
+        row.replaceChildren(node('dt', label), dd);
         dl.append(row);
+      };
+
+      addMetaRow('当前状态', usageStatus, statusToneCls, 'status');
+      if (!isPlatform) {
+        addMetaRow('自有网关', a.endpoint || '—', 'is-mono', '', a.endpoint || '');
+        addMetaRow(
+          '接口校验',
+          a.verified_at || ((onlyNeedsReverify || needsReverifyAndTest) ? '待重新校验' : '未校验'),
+          'is-tabular',
+          'verify'
+        );
       }
+      addMetaRow('测试到账', a.tested_at || (isEnabled && !isTested ? '待重新测试' : '未测试'), 'is-tabular');
+      addMetaRow('最近回调', a.last_callback || '暂无回调', 'is-tabular');
       card.append(dl);
 
       if (selfNetworkClosed) {
@@ -1095,22 +1651,18 @@
       }
       if (a.last_error) card.append(node('p', a.last_error, 'bep-card-alert'));
 
-      const actions = node('div', '', 'collection-actions');
+      // Footer Actions with Intelligent Primary Step Highlighting
       const editDisabled = !active || isEnabled || !templateReady;
       const editTitle = isEnabled
         ? '请先停用账号后再编辑'
         : (!active
           ? inactiveTitle
           : (!templateReady ? '该支付方式或直收模板已关闭，暂不能编辑配置' : ''));
-      actions.append(button('编辑', () => edit(a), editDisabled, editTitle));
 
-      if (!isPlatform) {
-        const verifyDisabled = !active || !templateReady;
-        const verifyTitle = !active
-          ? inactiveTitle
-          : (!templateReady ? '该支付方式或直收模板已关闭，暂不能校验接口' : '');
-        actions.append(button('校验接口', () => action(a, 'verify'), verifyDisabled, verifyTitle));
-      }
+      const verifyDisabled = !active || !templateReady;
+      const verifyTitle = !active
+        ? inactiveTitle
+        : (!templateReady ? '该支付方式或直收模板已关闭，暂不能校验接口' : '');
 
       const testDisabled = isPlatform
         ? (!active || !templateReady || !platformReady)
@@ -1124,32 +1676,6 @@
             : (!isPlatform && !a.verified_at
               ? (isTested ? '原有测试到账记录仍有效，请先重新校验接口，无需再次转账测试' : '请先完成接口校验')
               : '')));
-      actions.append(button('测试收款', async () => {
-        if (savingInFlight || actionInFlight || pendingRefresh) return;
-        const amount = window.prompt('测试金额（人民币 0.10–100.00 元）。进入收银台后由你自行向你的收款钱包转账，不会自动扣款。', '1.00');
-        if (amount === null) return;
-        actionInFlight = true;
-        ++listRevision;
-        lockPageForAction();
-        message('');
-        let result;
-        try {
-          result = await api('test', { id: a.id, amount });
-        } catch (testErr) {
-          await refreshAfterAction({
-            kind: 'action',
-            act: 'test',
-            accountId: a.id,
-            actionSucceeded: false,
-            hadFailure: false,
-            summaryMsg: testErr.message || '创建测试订单未完成',
-          });
-          testErr.messageHandled = true;
-          throw testErr;
-        }
-        actionInFlight = false;
-        window.location.assign(result.url);
-      }, testDisabled, testTitle));
 
       const enableDisabled = !isEnabled && (!active || !templateReady || !isTested || atEnableQuota || (isPlatform ? !platformReady : !a.verified_at));
       const enableTitle = !isEnabled
@@ -1165,12 +1691,6 @@
                   ? '平台托管当前未就绪，无法启用'
                   : (atEnableQuota ? '已达到稳定币启用账号数量上限，请先停用其他已启用账号' : ''))))))
         : '';
-      actions.append(button(
-        isEnabled ? '停用' : '启用',
-        () => action(a, isEnabled ? 'disable' : 'enable', isEnabled ? '停用后不再创建新交易，已创建的订单仍会正常处理到账回调。确认停用？' : null),
-        enableDisabled,
-        enableTitle
-      ));
 
       const defaultDisabled = !isDefault && (!active || !templateReady || !isEnabled || !isTested || isOverLimit || (isPlatform ? !platformReady : !a.verified_at));
       const defaultTitle = !isDefault
@@ -1188,7 +1708,47 @@
                     ? (isTested ? '请先重新校验接口（原测试到账记录仍有效，无需再次转账）' : '请先完成接口校验')
                     : (!isTested ? '请先完成测试收款并收到到账回调' : '')))))))
         : '';
-      actions.append(button(
+
+      let primaryStep = '';
+      if (!isPlatform && !a.verified_at && !verifyDisabled) primaryStep = 'verify';
+      else if (isVerified && !isTested && !testDisabled) primaryStep = 'test';
+      else if (isVerified && isTested && !isEnabled && !enableDisabled) primaryStep = 'enable';
+      else if (isEnabled && isVerified && isTested && !isDefault && !defaultDisabled) primaryStep = 'default';
+
+      const actions = node('div', '', 'collection-actions bep-card-actions');
+      actions.replaceChildren();
+      const primaryGroup = node('div', '', 'bep-actions-primary');
+      primaryGroup.replaceChildren();
+      const secondaryGroup = node('div', '', 'bep-actions-secondary');
+      secondaryGroup.replaceChildren();
+
+      if (!isPlatform) {
+        primaryGroup.append(button(
+          '校验接口',
+          () => action(a, 'verify'),
+          verifyDisabled,
+          verifyTitle,
+          primaryStep === 'verify' ? 'bep-btn-primary' : ''
+        ));
+      }
+
+      primaryGroup.append(button(
+        '测试收款',
+        () => openTestDialog(a),
+        testDisabled,
+        testTitle,
+        primaryStep === 'test' ? 'bep-btn-primary' : ''
+      ));
+
+      primaryGroup.append(button(
+        isEnabled ? '停用' : '启用',
+        () => action(a, isEnabled ? 'disable' : 'enable', isEnabled ? '停用后不再创建新交易，已创建的订单仍会正常处理到账回调。确认停用？' : null),
+        enableDisabled,
+        enableTitle,
+        isEnabled ? 'bep-btn-danger-ghost' : (primaryStep === 'enable' ? 'bep-btn-emerald' : '')
+      ));
+
+      primaryGroup.append(button(
         isDefault ? '取消默认' : '设为默认',
         () => action(
           a,
@@ -1196,20 +1756,26 @@
           isDefault
             ? '取消后此币种与网络将停止使用该账号收款。确认取消？'
             : (isPlatform
-              ? '新 ' + networkName(a.trade_type) + ' 订单将通过平台托管网关直收至你填写的钱包地址（绝不代收）。确认切换？'
-              : '新 ' + networkName(a.trade_type) + ' 订单将收至此网关的钱包。确认切换？')
+              ? '新 ' + fullNetworkLabel + ' 订单将通过平台托管网关直收至你填写的钱包地址（绝不代收）。确认切换？'
+              : '新 ' + fullNetworkLabel + ' 订单将收至此网关的钱包。确认切换？')
         ),
         defaultDisabled,
-        defaultTitle
+        defaultTitle,
+        primaryStep === 'default' ? 'bep-btn-outline-primary' : ''
       ));
 
-      actions.append(button(
-        '归档',
-        () => action(a, 'archive', '归档后保留历史记录和在途订单处理。确认归档？'),
-        isEnabled || isDefault,
-        isEnabled || isDefault ? '请先停用并取消默认后再归档' : ''
-      ));
+      secondaryGroup.append(
+        button('编辑', () => edit(a), editDisabled, editTitle),
+        button(
+          '归档',
+          () => action(a, 'archive', '归档后保留历史记录和在途订单处理。确认归档？'),
+          isEnabled || isDefault,
+          isEnabled || isDefault ? '请先停用并取消默认后再归档' : '',
+          'bep-btn-danger-ghost'
+        )
+      );
 
+      actions.append(primaryGroup, secondaryGroup);
       card.append(actions);
       $('bep-accounts').append(card);
     }
@@ -1229,6 +1795,15 @@
         } else {
           message('账号列表已恢复最新状态');
         }
+      }
+    }
+    if (testDialog && (testDialog.open || testingSnapshot)) {
+      const snapCheck = checkTestingSnapshot(r, testingSnapshot);
+      if (!snapCheck.ok) {
+        closeStaleTestDialog(snapCheck.reason);
+      } else {
+        testingAccount = snapCheck.account;
+        testingSnapshot.listRevision = listRevision;
       }
     }
     return true;
@@ -1261,25 +1836,85 @@
     table.append(thead);
     const body = document.createElement('tbody');
     const states = { creating: '创建中', unknown: '待核对', waiting: '等待付款', expired: '已超时', paid: '已到账' };
+
     for (const row of r.data) {
       const tr = document.createElement('tr');
-      const cells = kind === 'orders'
-        ? [row.created_at, row.trade_no, '¥ ' + row.money, networkName(row.network), row.coin_amount, row.state === 'waiting' && row.expires_at && Date.parse(row.expires_at.replace(' ', 'T') + '+08:00') < Date.now() ? '已超时' : (states[row.state] || row.state), row.txid]
-        : kind === 'notify'
-          ? [row.created_at, row.trade_no, row.target, `${row.http_code} / ${row.duration_ms} ms`, Number(row.success) ? '成功' : row.response_summary]
-          : [row.created_at, row.account_id, row.action, row.detail];
-      cells.forEach(v => tr.append(node('td', v)));
       if (kind === 'orders') {
-        const td = document.createElement('td');
+        const isTimedOut = row.state === 'waiting' && row.expires_at && Date.parse(String(row.expires_at).replace(' ', 'T') + '+08:00') < Date.now();
+        const stateText = isTimedOut ? '已超时' : (states[row.state] || row.state || '—');
+        const stateTone = row.state === 'paid'
+          ? 'is-ok'
+          : (row.state === 'unknown' ? 'is-danger' : ((row.state === 'waiting' && !isTimedOut) || row.state === 'creating' ? 'is-warn' : ''));
+
+        tr.append(
+          node('td', row.created_at || '—', 'bep-cell-nowrap'),
+          node('td', row.trade_no || '—', 'bep-cell-mono'),
+          node('td', '¥ ' + (row.money ?? '0.00'), 'bep-cell-amount')
+        );
+
+        const netTd = document.createElement('td');
+        const coin = coinKind(row.network);
+        const netBadge = node('span', networkName(row.network), 'bep-mini-tag ' + (coin === 'USDC' ? 'is-chain-usdc' : 'is-chain-usdt'));
+        netTd.append(netBadge);
+        tr.append(netTd);
+
+        tr.append(node('td', row.coin_amount || '—', 'bep-cell-mono'));
+
+        const stateTd = document.createElement('td');
+        stateTd.append(node('span', stateText, 'bep-record-badge' + (stateTone ? ' ' + stateTone : '')));
+        tr.append(stateTd);
+
+        const txTd = document.createElement('td');
+        if (row.txid) {
+          const txWrap = node('span', '', 'bep-txid-wrap');
+          const txCode = node('code', formatMiddle(row.txid, 8, 6), 'bep-cell-mono');
+          txCode.title = row.txid;
+          const copyBtn = node('button', '复制', 'bep-copy-btn');
+          copyBtn.type = 'button';
+          copyBtn.dataset.noLock = '1';
+          copyBtn.title = '复制完整链上交易哈希';
+          copyBtn.onclick = () => copyToClipboard(row.txid, copyBtn);
+          txWrap.replaceChildren(txCode, copyBtn);
+          txTd.append(txWrap);
+        } else {
+          txTd.textContent = '—';
+        }
+        tr.append(txTd);
+
+        const actionTd = document.createElement('td');
         if (row.state === 'paid' && Number(row.tid) === 0) {
-          td.append(button('重试通知', async () => {
+          actionTd.append(button('重试通知', async () => {
             const result = await api('retry', { trade_no: row.trade_no });
             message(result.msg);
           }));
         } else {
-          td.textContent = row.last_error || '—';
+          actionTd.textContent = row.last_error || '—';
         }
-        tr.append(td);
+        tr.append(actionTd);
+      } else if (kind === 'notify') {
+        const ok = Boolean(Number(row.success));
+        const targetTd = node('td', row.target || '—', 'bep-cell-mono');
+        if (row.target) targetTd.title = row.target;
+
+        const resTd = document.createElement('td');
+        resTd.append(node('span', ok ? '成功' : (row.response_summary || '失败'), 'bep-record-badge ' + (ok ? 'is-ok' : 'is-danger')));
+
+        tr.append(
+          node('td', row.created_at || '—', 'bep-cell-nowrap'),
+          node('td', row.trade_no || '—', 'bep-cell-mono'),
+          targetTd,
+          node('td', `${row.http_code ?? '—'} / ${row.duration_ms ?? '—'} ms`, 'bep-cell-mono'),
+          resTd
+        );
+      } else {
+        const actTd = document.createElement('td');
+        actTd.append(node('span', row.action || '—', 'bep-record-badge'));
+        tr.append(
+          node('td', row.created_at || '—', 'bep-cell-nowrap'),
+          node('td', row.account_id ? `#${row.account_id}` : '—', 'bep-cell-mono'),
+          actTd,
+          node('td', row.detail || '—')
+        );
       }
       body.append(tr);
     }
@@ -1326,7 +1961,7 @@
     } catch (e) {
       if (tab === 'accounts') loadError(e);
       else {
-        message(e.message);
+        message(e.message, 'warn');
         $('bep-records').replaceChildren(node('p', '读取失败，请重新选择记录页重试。'));
       }
     }
@@ -1351,9 +1986,88 @@
     form.querySelector('[type=submit]').disabled = true;
     if (savingInFlight) {
       renderPendingRefreshHeader(false, 'save-inflight');
-      message('正在保存网关配置，新增入口已锁定，请等待保存结果返回后再操作（请勿重复添加）…');
+      message('正在保存网关配置，新增入口已锁定，请等待保存结果返回后再操作（请勿重复添加）…', 'warn');
     }
   });
+
+  if (testDialog && testForm && testAmountInput) {
+    for (const id of ['bep-test-close', 'bep-test-cancel']) {
+      if ($(id)) $(id).onclick = () => testDialog.close();
+    }
+    for (const chip of testForm.querySelectorAll('[data-test-amount]')) {
+      chip.onclick = () => {
+        if (testAmountInput.disabled) return;
+        testAmountInput.value = chip.dataset.testAmount;
+        $('bep-test-error').textContent = '';
+        syncTestPresetVisuals();
+      };
+    }
+    testAmountInput.addEventListener('input', () => {
+      $('bep-test-error').textContent = '';
+      syncTestPresetVisuals();
+    });
+    testDialog.addEventListener('close', () => {
+      testingAccount = null;
+      testingSnapshot = null;
+      testForm.reset();
+      $('bep-test-error').textContent = '';
+      testAmountInput.disabled = true;
+      $('bep-test-submit').disabled = true;
+    });
+    testForm.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && (savingInFlight || actionInFlight || pendingRefresh)) {
+        e.preventDefault();
+      }
+    });
+    testForm.onsubmit = async e => {
+      e.preventDefault();
+      if (!testingAccount || !testingSnapshot || savingInFlight || actionInFlight || pendingRefresh) {
+        if (testDialog.open) closeStaleTestDialog('账号列表状态已变更，请重新核对确认后再发起测试。');
+        return;
+      }
+      const preCheck = checkTestingSnapshot(lastListPayload, testingSnapshot);
+      if (!preCheck.ok) {
+        closeStaleTestDialog(preCheck.reason);
+        return;
+      }
+      const rawAmount = testAmountInput.value.trim();
+      const numAmount = Number(rawAmount);
+      if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(rawAmount) || !Number.isFinite(numAmount) || numAmount < 0.1 || numAmount > 100) {
+        $('bep-test-error').textContent = '请输入 0.10 至 100.00 之间的人民币金额（最多两位小数）';
+        return;
+      }
+      const finalCheck = checkTestingSnapshot(lastListPayload, testingSnapshot);
+      if (!finalCheck.ok) {
+        closeStaleTestDialog(finalCheck.reason);
+        return;
+      }
+      const targetId = finalCheck.account.id;
+      const formattedAmount = numAmount.toFixed(2);
+      $('bep-test-submit').disabled = true;
+      actionInFlight = true;
+      ++listRevision;
+      testDialog.close();
+      lockPageForAction();
+      message('');
+
+      let result;
+      try {
+        result = await api('test', { id: targetId, amount: formattedAmount });
+      } catch (testErr) {
+        await refreshAfterAction({
+          kind: 'action',
+          act: 'test',
+          accountId: targetId,
+          actionSucceeded: false,
+          hadFailure: false,
+          summaryMsg: testErr.message || '创建测试订单未完成',
+        });
+        return;
+      }
+      actionInFlight = false;
+      window.location.assign(result.url);
+    };
+  }
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -1402,7 +2116,7 @@
           submit.disabled = false;
         } else {
           $('bep-form-error').textContent = '';
-          message(err.message);
+          message(err.message, 'warn');
         }
         return;
       }
@@ -1442,7 +2156,7 @@
   for (const [id, delta] of [['bep-prev', -1], ['bep-next', 1]]) {
     $(id).onclick = async () => {
       page = Math.max(1, page + delta);
-      try { await records(); } catch (e) { message(e.message); }
+      try { await records(); } catch (e) { message(e.message, 'warn'); }
     };
   }
   accounts().catch(loadError);

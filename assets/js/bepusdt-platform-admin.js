@@ -3,9 +3,21 @@
 
   const root = document.getElementById('bepusdt-platform-admin');
   if (!root) return;
+  if (document.body) document.body.classList.add('bp-admin-page');
+
   const $ = id => document.getElementById(id);
   const form = $('bp-form');
   const quotaForm = $('bp-quota-form');
+
+  function syncNavbarOffset() {
+    const nav = document.querySelector('.navbar-fixed-top');
+    if (!nav) return;
+    const minPad = window.innerWidth <= 600 ? 78 : 88;
+    const navHeight = Math.ceil(nav.getBoundingClientRect().height || 0);
+    root.style.setProperty('--bp-top-pad', `${Math.max(minPad, navHeight + 26)}px`);
+  }
+  syncNavbarOffset();
+  window.addEventListener('resize', syncNavbarOffset, { passive: true });
 
   const KNOWN_NETWORKS = [
     { type: 'usdt.trc20', name: 'USDT / TRON (TRC20)', family: 'tron' },
@@ -23,22 +35,42 @@
   ];
 
   const FAMILY_TEXT = {
-    tron: 'TRON · 精确区分大小写',
-    evm: 'EVM · 自动标准化小写',
-    solana: 'Solana · 精确区分大小写',
+    tron: 'TRON · 大小写敏感',
+    evm: 'EVM · 自动小写',
+    solana: 'Solana · 大小写敏感',
   };
 
   const ACTION_LABELS = {
     save: '保存配置',
+    '保存配置': '保存配置',
     save_quota: '保存免费名额',
     '保存免费名额': '保存免费名额',
     probe: '接口探测通过',
     probe_ok: '接口探测通过',
+    '探测通过': '接口探测通过',
     probe_fail: '接口探测失败',
     probe_failed: '接口探测失败',
+    '探测失败': '接口探测失败',
     enable: '启用托管',
+    '启用托管': '启用托管',
     disable: '停用托管',
+    '停用托管': '停用托管',
   };
+
+  function actionTone(rawAction, label) {
+    const key = String(rawAction || label || '');
+    if (/enable|启用|probe_ok|探测通过|^probe$/i.test(key) && !/失败|fail/i.test(key)) return 'is-ok';
+    if (/fail|失败/i.test(key)) return 'is-danger';
+    if (/disable|停用|暂停/i.test(key)) return 'is-warn';
+    if (/save|保存/i.test(key)) return 'is-blue';
+    return '';
+  }
+
+  function shortChainTitle(item) {
+    const raw = String(item?.name || item?.type || '');
+    const stripped = raw.replace(/^USD[TC]\s*\/\s*/i, '').trim();
+    return stripped || raw;
+  }
 
   let state = null;
   let initialized = false;
@@ -124,7 +156,8 @@
 
   function syncCardVisuals() {
     const avail = availableTemplateSet(state);
-    for (const label of $('bp-networks-grid').querySelectorAll('.bp-net-item')) {
+    const grid = $('bp-networks-grid');
+    for (const label of grid.querySelectorAll('.bp-net-item')) {
       const input = label.querySelector('input[name="bp_network"]');
       if (!input) continue;
       const isAvail = avail.has(input.value);
@@ -134,16 +167,27 @@
       if (statusTag) {
         if (isAvail) {
           statusTag.className = 'bp-tag bp-tag--ok';
-          statusTag.textContent = '直收模板可用';
+          statusTag.textContent = '模板可用';
         } else if (input.checked) {
           statusTag.className = 'bp-tag bp-tag--warn';
-          statusTag.textContent = '已勾选 · 直收模板不可用';
+          statusTag.textContent = '已选 · 模板不可用';
         } else {
           statusTag.className = 'bp-tag';
-          statusTag.textContent = '直收模板不可用';
+          statusTag.textContent = '模板不可用';
         }
       }
     }
+
+    for (const groupEl of grid.querySelectorAll('.bp-coin-group')) {
+      const counterEl = groupEl.querySelector('[data-group-counter]');
+      if (!counterEl) continue;
+      const coinLabel = groupEl.dataset.coinLabel || '网络';
+      const groupInputs = Array.from(groupEl.querySelectorAll('input[name="bp_network"]'));
+      const checkedCount = groupInputs.filter(el => el.checked).length;
+      counterEl.textContent = `${coinLabel} · 已选 ${checkedCount} / ${groupInputs.length}`;
+      counterEl.classList.toggle('has-selected', checkedCount > 0);
+    }
+
     updateNetworkSummary();
   }
 
@@ -177,6 +221,10 @@
       for (const el of quotaForm.querySelectorAll('input, button')) {
         el.disabled = busy || !migrated;
       }
+      const rawVal = $('bp-free-accounts') ? $('bp-free-accounts').value.trim() : '';
+      if ($('bp-quota-preset-12')) $('bp-quota-preset-12').classList.toggle('is-active', rawVal === '12');
+      if ($('bp-quota-preset-0')) $('bp-quota-preset-0').classList.toggle('is-active', rawVal === '0');
+
       const quotaSaveBtn = $('bp-quota-save');
       if (quotaSaveBtn) {
         quotaSaveBtn.title = !initialized
@@ -241,35 +289,90 @@
   function renderNetworks(data) {
     const grid = $('bp-networks-grid');
     grid.replaceChildren();
-    const avail = availableTemplateSet(data);
     const checkedSet = new Set(Array.isArray(data?.networks) ? data.networks : []);
     const catalog = mergedCatalog(data);
 
-    for (const item of catalog) {
-      const label = node('label', null, 'bp-net-item');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.name = 'bp_network';
-      input.value = item.type;
-      input.checked = checkedSet.has(item.type);
-      input.addEventListener('change', () => {
-        syncCardVisuals();
-        syncButtons();
-      });
+    const groups = [
+      {
+        key: 'usdt',
+        label: 'USDT',
+        symbol: '₮ USDT',
+        desc: 'Tether USD 稳定币直收网络',
+        cls: 'is-usdt',
+        items: catalog.filter(item => String(item.type).toLowerCase().startsWith('usdt.')),
+      },
+      {
+        key: 'usdc',
+        label: 'USDC',
+        symbol: '$ USDC',
+        desc: 'USD Coin 稳定币直收网络',
+        cls: 'is-usdc',
+        items: catalog.filter(item => String(item.type).toLowerCase().startsWith('usdc.')),
+      },
+      {
+        key: 'other',
+        label: '其他',
+        symbol: '其他',
+        desc: '扩展币种网络',
+        cls: 'is-other',
+        items: catalog.filter(item => !/^usd[tc]\./i.test(String(item.type))),
+      },
+    ];
 
-      const body = node('div', null, 'bp-net-body');
-      body.append(node('span', item.name, 'bp-net-title'));
-      const meta = node('span', null, 'bp-net-meta');
-      meta.append(node('code', item.type));
-      if (item.family && FAMILY_TEXT[item.family]) {
-        meta.append(node('span', FAMILY_TEXT[item.family]));
+    for (const group of groups) {
+      if (!group.items.length) continue;
+      const section = node('div', null, `bp-coin-group ${group.cls}`);
+      section.dataset.coinLabel = group.label;
+
+      const head = node('div', null, 'bp-coin-group-head');
+      const titleWrap = node('div', null, 'bp-coin-title');
+      titleWrap.append(
+        node('span', group.symbol, 'bp-coin-pill'),
+        node('span', group.desc, 'bp-coin-desc')
+      );
+      const counter = node('span', `${group.label} · 已选 0 / ${group.items.length}`, 'bp-coin-counter');
+      counter.setAttribute('data-group-counter', group.key);
+      head.append(titleWrap, counter);
+
+      const cardsWrap = node('div', null, 'bp-coin-cards');
+      for (const item of group.items) {
+        const label = node('label', null, 'bp-net-item');
+        label.title = item.name || item.type;
+
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.name = 'bp_network';
+        input.value = item.type;
+        input.checked = checkedSet.has(item.type);
+        input.addEventListener('change', () => {
+          syncCardVisuals();
+          syncButtons();
+        });
+
+        const body = node('div', null, 'bp-net-body');
+        const topRow = node('div', null, 'bp-net-top');
+        topRow.append(
+          node('span', shortChainTitle(item), 'bp-net-title'),
+          node('span', '', 'bp-net-dot')
+        );
+        body.append(topRow);
+
+        const meta = node('span', null, 'bp-net-meta');
+        meta.append(node('code', item.type));
+        if (item.family && FAMILY_TEXT[item.family]) {
+          meta.append(node('span', FAMILY_TEXT[item.family]));
+        }
+        const statusTag = node('span', '', 'bp-tag');
+        statusTag.setAttribute('data-template-tag', '1');
+        meta.append(statusTag);
+        body.append(meta);
+
+        label.append(input, body);
+        cardsWrap.append(label);
       }
-      const statusTag = node('span', '', 'bp-tag');
-      statusTag.setAttribute('data-template-tag', '1');
-      meta.append(statusTag);
-      body.append(meta);
-      label.append(input, body);
-      grid.append(label);
+
+      section.append(head, cardsWrap);
+      grid.append(section);
     }
 
     syncCardVisuals();
@@ -294,17 +397,24 @@
     const tbody = document.createElement('tbody');
     for (const item of list) {
       const tr = document.createElement('tr');
-      const cells = [
-        ['时间', item.created_at || '—'],
-        ['操作人', item.actor || '—'],
-        ['动作', ACTION_LABELS[item.action] || item.action || '—'],
-        ['说明', item.detail || '—'],
-      ];
-      for (const [label, val] of cells) {
-        const td = node('td', val);
-        td.setAttribute('data-label', label);
-        tr.append(td);
-      }
+      const rawAction = item.action || '';
+      const actionLabel = ACTION_LABELS[rawAction] || rawAction || '—';
+      const tone = actionTone(rawAction, actionLabel);
+
+      const timeTd = node('td', item.created_at || '—', 'bp-audit-time');
+      timeTd.setAttribute('data-label', '时间');
+
+      const actorTd = node('td', item.actor || '—', 'bp-audit-actor');
+      actorTd.setAttribute('data-label', '操作人');
+
+      const actionTd = document.createElement('td');
+      actionTd.setAttribute('data-label', '动作');
+      actionTd.append(node('span', actionLabel, 'bp-action-pill' + (tone ? ' ' + tone : '')));
+
+      const detailTd = node('td', item.detail || '—', 'bp-audit-detail');
+      detailTd.setAttribute('data-label', '说明');
+
+      tr.append(timeTd, actorTd, actionTd, detailTd);
       tbody.append(tr);
     }
     table.append(tbody);
@@ -325,17 +435,17 @@
       if (!migrated) {
         quotaBadge.className = 'bp-badge bp-badge--danger';
         quotaBadge.textContent = '待迁移';
-        $('bp-stat-quota').textContent = '按原套餐（0 个）';
+        $('bp-stat-quota').textContent = '0 个（原套餐）';
         $('bp-stat-quota-note').textContent = '完成数据库迁移后可配置免费名额';
       } else if (freeAccounts > 0) {
         quotaBadge.className = 'bp-badge bp-badge--enabled';
         quotaBadge.textContent = '已开启';
-        $('bp-stat-quota').textContent = `免费名额 ${freeAccounts} 个`;
+        $('bp-stat-quota').textContent = `${freeAccounts} 个 / 商户`;
         $('bp-stat-quota-note').textContent = `合格商户托管与自有网关共用 ${freeAccounts} 个免费账号`;
       } else {
         quotaBadge.className = 'bp-badge bp-badge--unconfigured';
         quotaBadge.textContent = '按原套餐';
-        $('bp-stat-quota').textContent = '按原套餐（0 个）';
+        $('bp-stat-quota').textContent = '0 个（原套餐）';
         $('bp-stat-quota-note').textContent = '未开启免费名额，沿用用户组套餐限额';
       }
     }
@@ -355,68 +465,80 @@
     if (!migrated) {
       badge.className = 'bp-badge bp-badge--danger';
       badge.textContent = '待迁移';
-      $('bp-stat-status').textContent = '未完成数据库迁移';
+      $('bp-stat-status').textContent = '未完成迁移';
       $('bp-stat-status-note').textContent = '请先执行 bepusdt-setup.php --apply';
     } else if (isServing) {
       badge.className = 'bp-badge bp-badge--enabled';
       badge.textContent = '已启用';
-      $('bp-stat-status').textContent = '平台托管运行中';
+      $('bp-stat-status').textContent = '托管运行中';
       $('bp-stat-status-note').textContent = actualOpenCount
         ? `正在向商户开放 ${actualOpenCount} 种稳定币网络`
-        : '注意：当前无可用直收模板网络，实际向商户开放 0 个';
+        : '注意：当前无可用直收模板网络，实际开放 0 个';
     } else if (state.configured) {
       badge.className = 'bp-badge bp-badge--paused';
       badge.textContent = '已暂停';
-      $('bp-stat-status').textContent = wasDisabled ? '托管已停用' : '已配置 · 托管暂停';
+      $('bp-stat-status').textContent = wasDisabled ? '托管已停用' : '已配置 · 暂停';
       $('bp-stat-status-note').textContent = state.verified_at
-        ? (readyCount > 0 ? '探测已通过，当前向商户开放 0 个，点击“启用托管”后生效' : '探测已通过，请先勾选并保存至少 1 个直收模板可用的网络')
-        : '当前向商户开放 0 个，需探测接口通过并启用后生效';
+        ? (readyCount > 0 ? '探测已通过，点击“启用托管”后生效' : '探测已通过，请勾选至少 1 个可用模板网络')
+        : '需探测接口通过并启用托管后开放';
     } else {
       badge.className = 'bp-badge bp-badge--unconfigured';
       badge.textContent = '未配置';
-      $('bp-stat-status').textContent = '尚未配置托管网关';
+      $('bp-stat-status').textContent = '未配置网关';
       $('bp-stat-status-note').textContent = '商户当前仍可使用自有 BEpusdt 网关';
     }
 
-    $('bp-stat-networks').textContent = `实际开放 ${actualOpenCount} / 已配置 ${configuredCount}`;
+    const netBadge = $('bp-networks-badge');
+    if (netBadge) {
+      if (!migrated) {
+        netBadge.className = 'bp-badge bp-badge--danger';
+        netBadge.textContent = '待迁移';
+      } else if (isServing && actualOpenCount > 0) {
+        netBadge.className = 'bp-badge bp-badge--enabled';
+        netBadge.textContent = '开放中';
+      } else if (configuredCount > 0) {
+        netBadge.className = 'bp-badge bp-badge--paused';
+        netBadge.textContent = '未开放';
+      } else {
+        netBadge.className = 'bp-badge bp-badge--unconfigured';
+        netBadge.textContent = '未勾选';
+      }
+    }
+
+    $('bp-stat-networks').textContent = `${actualOpenCount} / ${configuredCount}`;
+    const baseNetCounts = `实际开放 ${actualOpenCount} · 已配置 ${configuredCount}`;
     if (!migrated) {
-      $('bp-stat-networks-note').textContent = '请先完成数据库迁移（bepusdt-setup.php --apply）';
+      $('bp-stat-networks-note').textContent = `${baseNetCounts}（请先执行迁移脚本）`;
     } else if (!state.configured) {
-      $('bp-stat-networks-note').textContent = `尚未保存网关配置（系统可用直收模板 ${avail.size} 个）`;
+      $('bp-stat-networks-note').textContent = `${baseNetCounts}（可用模板 ${avail.size} 个）`;
     } else if (isServing) {
       if (actualOpenCount > 0 && unavailableCount > 0) {
-        $('bp-stat-networks-note').textContent = `托管已启用：已向商户开放 ${actualOpenCount} 个（另有 ${unavailableCount} 个直收模板不可用，未开放）`;
+        $('bp-stat-networks-note').textContent = `${baseNetCounts}（另有 ${unavailableCount} 个模板不可用）`;
       } else if (actualOpenCount > 0) {
-        $('bp-stat-networks-note').textContent = `托管已启用：当前实际向商户开放 ${actualOpenCount} 个网络`;
+        $('bp-stat-networks-note').textContent = `${baseNetCounts}（全部正常开放）`;
       } else {
-        $('bp-stat-networks-note').textContent = `注意：已配置 ${configuredCount} 个但直收模板均不可用，实际向商户开放 0 个`;
+        $('bp-stat-networks-note').textContent = `${baseNetCounts}（所选直收模板均不可用）`;
       }
     } else if (!state.verified_at) {
-      const tplDetail = configuredCount === 0
-        ? '尚未勾选开放网络'
-        : (unavailableCount > 0
-          ? `${readyCount} 个直收模板可用，${unavailableCount} 个直收模板不可用`
-          : `${readyCount} 个直收模板可用`);
       $('bp-stat-networks-note').textContent = state.last_error
-        ? `探测未通过，实际向商户开放 0 个（${tplDetail}）`
-        : `已保存待探测启用，实际向商户开放 0 个（${tplDetail}）`;
+        ? `${baseNetCounts}（探测未通过，可用模板 ${readyCount} 个）`
+        : `${baseNetCounts}（待探测启用，可用模板 ${readyCount} 个）`;
     } else if (readyCount === 0) {
       $('bp-stat-networks-note').textContent = unavailableCount > 0
-        ? `已探测但直收模板不可用（${unavailableCount} 个），实际向商户开放 0 个`
-        : '探测已通过但未配置开放网络，实际向商户开放 0 个';
-    } else if (wasDisabled) {
-      $('bp-stat-networks-note').textContent = `托管已停用，实际向商户开放 0 个（重新启用后将开放 ${readyCount} 个` +
-        (unavailableCount > 0 ? `，另有 ${unavailableCount} 个直收模板不可用` : '') + '）';
+        ? `${baseNetCounts}（${unavailableCount} 个直收模板不可用）`
+        : `${baseNetCounts}（尚未勾选开放网络）`;
     } else {
-      $('bp-stat-networks-note').textContent = `探测已通过但未启用，实际向商户开放 0 个（启用后将开放 ${readyCount} 个` +
-        (unavailableCount > 0 ? `，另有 ${unavailableCount} 个直收模板不可用` : '') + '）';
+      $('bp-stat-networks-note').textContent = `${baseNetCounts}（启用后将开放 ${readyCount} 个）`;
     }
 
     $('bp-stat-verified').textContent = state.verified_at || '未探测';
     $('bp-stat-revision').textContent = `配置版本 v${state.revision ?? 1}` + (state.has_token ? ' · Token 已加密保存' : ' · 未保存 Token');
 
     $('bp-stat-updated').textContent = state.updated_at || '尚无更新';
-    $('bp-stat-error').textContent = state.last_error ? `最近异常：${state.last_error}` : '最近无探测或运行异常';
+    const errEl = $('bp-stat-error');
+    errEl.textContent = state.last_error ? `最近异常：${state.last_error}` : '最近无探测或运行异常';
+    errEl.title = state.last_error ? state.last_error : '';
+    errEl.classList.toggle('is-error', Boolean(state.last_error));
 
     quotaBaseline = String(freeAccounts);
     if ($('bp-free-accounts') && !opts.preserveQuotaForm) {
