@@ -42,9 +42,7 @@
 ### 环境要求
 
 - Linux 服务器（Ubuntu/Debian/CentOS）
-- Git
-
-> Docker 如果未安装，初始化脚本会自动安装。
+- Git、Docker 和 Docker Compose。请由管理员预先安装并确认当前账号有容器操作权限。
 
 ### 新服务器一键部署
 
@@ -52,7 +50,7 @@
 # 1. 克隆仓库
 git clone <your-repo-url> /opt/epay && cd /opt/epay
 
-# 2. 交互式初始化（自动安装 Docker、配置数据库、启动服务）
+# 2. 交互式配置数据库并启动容器
 bash epay.sh init
 ```
 
@@ -66,11 +64,12 @@ bash epay.sh init
 ### 管理命令
 
 ```bash
-bash epay.sh verify    # 只读运行验收
-bash epay.sh init      # 交互式初始化（首次部署）
-bash epay.sh update    # 拉取最新代码 + 备份数据库 + 重建容器
+bash epay.sh update --check    # 查看部署模式、分支关系、本地修改和冲突路径
+bash epay.sh update            # 预检通过后备份、快进并验收
+bash epay.sh verify            # Docker 或宿主机只读运行验收
+bash epay.sh init              # Docker 首次部署
 bash epay.sh preserve-key # 重建前保全旧容器的收款主密钥
-bash epay.sh backup    # 手动备份数据库到 backups/ 目录；主密钥单独备份
+bash epay.sh backup    # 手动备份数据库，可用 EPAY_BACKUP_DIR 指定站点外目录
 bash epay.sh restart   # 重启服务
 bash epay.sh logs      # 查看实时日志
 bash epay.sh status    # 查看运行状态
@@ -78,16 +77,34 @@ bash epay.sh ssl       # 配置 SSL 证书
 bash epay.sh down      # 停止所有服务
 ```
 
-### 更新流程
+### Docker 与宿主机更新
+
+原生 PHP/MySQL 站点按[宿主机启动器说明](docs/MERCHANT_OPERATIONS.md#宿主机的一条更新命令)一次性配置后，管理员可在任意目录执行：
 
 ```bash
-cd /opt/epay
-bash epay.sh update
+epay-update --check             # 预检，默认刷新 origin/main
+epay-update --check --no-fetch  # 离线核对缓存的 origin/main
+epay-update                     # 预检、数据库备份、快进、校验文件和运行状态
 ```
 
-执行步骤：检查干净的 main 分支 → 备份数据库 → `git pull --ff-only` → 保全收款主密钥 → 重建容器 → 验证迁移、密文、当前容器任务心跳与通知积压。必要检查失败时不会提示更新成功；先备份并按提示完成迁移，再运行 `bash epay.sh verify`。
+以站点用户操作时也可以链接到自己的 bin 目录。例如 `bash /var/www/epay/epay.sh install-cli --bin "$HOME/bin/epay-update"`。链接名为 `epay-update` 时直接进入 `update`，链接名为 `epay` 时保留 `epay update` 等子命令。目录须已存在并在 PATH 中。安装器支持 `--dry-run`，默认目标为 `/usr/local/bin/epay`，保留已占用的路径。
 
-旧版首次升级必须先获取新脚本，并在旧容器仍运行时保全密钥。包月商户运营扩展还需要显式执行新增迁移；完整命令、备份与验收要求见[商户运营说明](docs/MERCHANT_OPERATIONS.md)。不要先删除旧容器。
+**旧脚本可能把 `update --check` 当作正式更新。** 先运行 `bash epay.sh --help` 确认帮助中有 `update-check`。首次引入新版脚本和保留现场定制的做法见[运维步骤](docs/MERCHANT_OPERATIONS.md#现场保全与首次引入预检)。
+
+```bash
+cd /var/www/epay
+bash epay.sh update --check              # 默认 fetch origin/main，仅刷新 Git 元数据
+bash epay.sh update-check --no-fetch     # 完全离线，使用上次获取的 origin/main
+bash epay.sh update                      # 重新预检，再执行正式更新
+bash epay.sh verify                      # 也可单独验收当前运行状态
+```
+
+预检返回 0 表示当前 `main` 已是最新或可以快进，且本地文件符合更新策略。默认要求跟踪文件干净。宿主机可用 `EPAY_UPDATE_KEEP_LIST` 指向站点外受限清单，逐个允许与上游无重叠的已审核未暂存修改。其余非冲突未跟踪文件保留在原处。暂存改动、隐藏索引标记、本地独有提交及路径冲突均阻断更新。已是最新时跳过备份和更新，运行状态由 `verify` 单独确认。
+
+- **宿主机**。仅有 `config.php` 时自动选择 `host`。以站点用户执行更新和备份。管理员的启动器先切换到 `www-data`，再进入仓库脚本。PHP CLI 读取数据库配置，本机 `mysqldump` 导出，快进后运行共享健康检查。systemd 常驻任务和 PHP-FPM 的重载由运维安排。
+- **Docker**。仅有 `.env` 时选择 `docker`。两份配置共存时，只读查询 `EPAY_APP_CONTAINER`（默认 `epay-app`），容器已创建即可识别。无法确认时，请显式使用 `EPAY_DEPLOY_MODE=host bash epay.sh update --check` 或 `EPAY_DEPLOY_MODE=docker`，并将同一模式用于正式更新。脚本在数据库容器中备份（`EPAY_DB_CONTAINER` 默认 `epay-db`），快进后先保全旧容器收款主密钥，再重建并以 `www-data` 验收。
+
+默认数据库备份位于 `backups/epay_db_*.sql.gz`。设置 `EPAY_BACKUP_DIR=/var/backups/epay` 后，手动备份和更新备份都写入这个预先创建的站点外专用目录。请单独加密备份站点配置与收款主密钥。扩展迁移需显式执行，步骤和验收范围见[商户运营说明](docs/MERCHANT_OPERATIONS.md#更新后自动验收)。
 
 ### SSL 证书配置
 
@@ -112,7 +129,7 @@ mysqldump -u root -p epay > backup.sql
 cd /opt/epay && bash epay.sh init
 
 # 3. 导入数据
-docker exec -i epay-db mysql -u root -p<password> epay < backup.sql
+docker exec -i epay-db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -u root -- "$MYSQL_DATABASE"' < backup.sql
 ```
 
 ### 架构说明
@@ -127,7 +144,7 @@ docker-compose.yml
 ```
 
 **关键设计：**
-- `config.php` 和 `.env` 不纳入 Git，代码更新不会覆盖生产配置
+- `.env` 通常被 Git 忽略。当前仓库跟踪 `config.php`，现场修改默认阻断更新。宿主机可在核对该路径后将它加入保留清单。
 - MySQL 数据通过 Docker Volume 持久化，容器重建不丢数据
 - `update` 命令执行前自动备份数据库，备份文件保留 30 天
 - 内置 Cloudflare Real IP 识别和 HTTPS 检测
