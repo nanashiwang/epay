@@ -101,4 +101,5 @@ $count=$DB->getColumn('SELECT COUNT(*) FROM pre_channel');result(spawn(['setup'=
 require __DIR__.'/bepusdt-multichain.php';
 require __DIR__.'/bepusdt-platform.php';
 require __DIR__.'/bepusdt-free-quota.php';
+require __DIR__.'/bepusdt-wallet.php';
 echo "BEpusdt subscription: $checks checks passed\n";

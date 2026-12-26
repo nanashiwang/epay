@@ -43,3 +43,7 @@ Status: implemented
 - 同环境通过支付核对 36 项、RuntimeHealth 16 项、帮助中心 724 项、商户运营 42 项、开通引导 12 项、订单保留 14 项和原生码 80 项。检查 CI 同步覆盖管理端、商户端和网关端入口。[BEpusdt CI](../../../../.github/workflows/bepusdt-subscription.yml) · [运行健康检查](../../../../tests/runtime-health.php)
 
 托管与自有账号共用管理员配置的稳定币免费名额。[站点免费名额](../feature/2026-12-15-bepusdt-free-quota.md)
+
+## Related decisions
+
+[MetaAPI 单商户钱包管理](2026-12-26-epay-wallet-management.md)复用托管账号和原有到账验收。

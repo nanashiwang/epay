@@ -1,0 +1,92 @@
+<?php
+// Reuse the subscription suite's synthetic database and local gateway transport.
+if (PHP_SAPI!=='cli' || !defined('IN_CRONLITE')) exit;
+use lib\WalletBridge;
+use lib\HostedWallets;
+use lib\BepusdtPlatform;
+
+$start=$checks;
+$path=tempnam(sys_get_temp_dir(),'wallet-permission-');
+register_shutdown_function(static function()use($path){@unlink($path);@unlink($path.'.nonces');});
+putenv('EPAY_WALLET_BRIDGE_FILE='.$path);
+file_put_contents($path,json_encode(['pid'=>'4225','origin'=>'https://merchant.invalid','secret'=>bin2hex(random_bytes(32))]));
+chmod($path,0600);
+file_put_contents($path.'.nonces','');
+chmod($path.'.nonces',0600);
+chmod($path,0644);clearstatcache();
+reject(fn()=>WalletBridge::config(),'public credential file rejected');
+chmod($path,0600);clearstatcache();
+$c=WalletBridge::config();
+$makeRequest=static function($override=[])use($c){
+    $r=$override+['action'=>'status','nonce'=>bin2hex(random_bytes(16)),'origin'=>$c['origin'],'pid'=>$c['pid'],'actor'=>77,'issued'=>time()];
+    $raw=json_encode($r);
+    return [$raw,hash_hmac('sha256',"epay-wallet-v1\n".$raw,$c['secret']),$c['origin']];
+};
+$args=$makeRequest();
+reject(fn()=>WalletBridge::authenticate($c,$args[0].' ',$args[1],$c['origin']),'signature binds exact bytes');
+reject(fn()=>WalletBridge::authenticate($c,$args[0],$args[1],'https://other.invalid'),'bound origin');
+check(WalletBridge::authenticate($c,...$args)['actor']===77,'valid scoped grant');
+reject(fn()=>WalletBridge::authenticate($c,...$args),'nonce consumed across calls');
+check(WalletBridge::responseSignature($c,'one','{}')!==WalletBridge::responseSignature($c,'two','{}'),'response bound to request');
+chmod($path.'.nonces',0644);clearstatcache();
+reject(fn()=>WalletBridge::authenticate($c,...$makeRequest()),'public nonce ledger rejected');
+chmod($path.'.nonces',0600);clearstatcache();
+foreach ([['issued'=>time()-90],['issued'=>time()+90],['origin'=>'https://other.invalid'],['pid'=>'4226'],['actor'=>0]] as $bad) {
+    reject(fn()=>WalletBridge::authenticate($c,...$makeRequest($bad)),'signature alone is insufficient');
+}
+BepusdtPlatform::saveFreeQuota($DB,12,'wallet fixture');
+foreach([4225,4226] as $walletUid) $DB->insert('user',['uid'=>$walletUid,'gid'=>0,'key'=>'synthetic-pay','status'=>1,'pay'=>1,'money'=>'0','msgconfig'=>serialize([])]);
+$walletSvc=new HostedWallets($DB);
+$call=static fn($op,$data=[])=>$walletSvc->handle(WalletBridge::authenticate($c,...$makeRequest(['action'=>$op]+$data)));
+$input=['network'=>'usdt.erc20','address'=>'0x'.str_repeat('25',20),'name'=>'Wallet'];
+reject(fn()=>$call('add',['network'=>'usdt.base']+$input),'no arbitrary token combinations');
+reject(fn()=>$call('add',$input),'suspended platform blocks new wallets');
+check(adminBep('enable')['body']['code']===0,'enable isolated platform for wallet suite');
+reject(fn()=>$call('add',['address'=>'']+$input),'empty wallet on available platform');
+$walletId=$call('add',$input)['id'];
+$ref=['network'=>$input['network'],'id'=>$walletId,'revision'=>1];
+reject(fn()=>$call('activate',$ref),'unverified account cannot activate');
+reject(fn()=>$call('test',['network'=>'usdc.base']+$ref+['amount'=>'1.00']),'wrong network');
+reject(fn()=>$walletSvc->handle(['pid'=>'4226','actor'=>77,'action'=>'test','amount'=>'1.00']+$ref),'merchant isolation');
+reject(fn()=>$call('test',$ref+['amount'=>'0.09']),'small test amount');
+reject(fn()=>$call('add',$input),'duplicate address');
+check($call('edit',$ref+['address'=>'0x'.str_repeat('a6',20),'name'=>'New'])['id']===$walletId,'edit unused wallet');
+reject(fn()=>$call('test',$ref+['amount'=>'1.00']),'old revision');
+$ref['revision']=2;
+$opened=$call('test',$ref+['amount'=>'1.00']);
+check($opened===$call('test',$ref+['amount'=>'1.00']),'test reuses unexpired order');
+reject(fn()=>$call('edit',$ref+$input),'cannot edit a pending order destination');
+$state=$call('status');
+check(count($state['wallets'])===1 && $state['wallets'][0]['test']==='created','one merchant, pending checkout');
+check(!str_contains(json_encode($state),$bepusdtKey) && !str_contains(json_encode($state),'appkey'),'no credentials');
+$trade=explode('/',$opened['checkout'])[3];
+check(probe(['wire'=>true,'multichain'=>true,'cashier'=>$trade]+$groupOptions)['type']==='jump','normal hosted checkout');
+check($call('status')['wallets'][0]['test']==='waiting','waiting for funds');
+reject(fn()=>$call('activate',$ref),'opening checkout does not prove payment');
+check(result(spawn(['wire'=>true,'multichain'=>true,'notify'=>$trade,'data'=>platformReceipt($trade,$bepusdtKey)]+$groupOptions))==='1','signed receipt');
+reject(fn()=>$call('activate',['default_id'=>123456]+$ref),'do not overwrite changed route');
+$ready=$call('status')['wallets'][0];
+check($ready['tested'] && $ready['test']==='paid' && !$ready['enabled'],'verification never automatically enables');
+$call('activate',$ref);
+$state=$call('status');
+$network=array_column($state['networks'],null,'type')[$ref['network']];
+check($network['ready'] && $network['default_id']===$walletId && $state['wallets'][0]['enabled'],'effective route');
+reject(fn()=>$call('edit',$ref+$input),'active account immutable');
+check((bool)$DB->getColumn("SELECT 1 FROM pre_bepusdt_audit WHERE uid=4225 AND action='MetaAPI activate' AND detail='admin #77'"),'scoped audit');
+check($state['wallets'][0]['last_paid']==='','test callback is not a business receipt');
+$businessTrade=date('YmdHis').random_int(10000,99999);
+$DB->insert('order',['trade_no'=>$businessTrade,'out_trade_no'=>'wallet-fixture','uid'=>4225,'tid'=>0,'type'=>$ethType,'channel'=>$ethParent,
+    'subchannel'=>$walletId,'realmoney'=>'1.00','getmoney'=>'1.00','money'=>'1.00','name'=>'Local','addtime'=>'NOW()','status'=>0,
+    'notify_url'=>'https://example.invalid/notify','return_url'=>'https://example.invalid/return']);
+check(cashier($businessTrade)['type']==='jump','hosted business checkout');
+check(result(spawn(['wire'=>true,'multichain'=>true,'notify'=>$businessTrade,'data'=>platformReceipt($businessTrade,$bepusdtKey)]+$groupOptions))==='1','mock business receipt');
+$DB->update('bepusdt_order',['address'=>'0x'.str_repeat('A6',20)],['trade_no'=>$businessTrade]);
+check($call('status')['wallets'][0]['last_paid']!=='','same EVM address business receipt');
+$DB->update('bepusdt_order',['address'=>'0x'.str_repeat('b6',20)],['trade_no'=>$businessTrade]);
+check($call('status')['wallets'][0]['last_paid']==='','never report another address payment');
+$DB->update('user',['pay'=>0],['uid'=>4225]);
+reject(fn()=>$call('status'),'suspended merchant cannot read');
+$DB->update('user',['pay'=>1],['uid'=>4225]);
+BepusdtPlatform::saveFreeQuota($DB,0,'wallet fixture');
+check(!array_column($call('status')['networks'],null,'type')[$ref['network']]['ready'],'revoked entitlement');
+echo '托管钱包管理：'.($checks-$start)." 项通过\n";
